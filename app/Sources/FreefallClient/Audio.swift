@@ -7,6 +7,8 @@ import Foundation
 public final class PCMConverter {
     public static let outputFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true)!
     let converter: AVAudioConverter
+    /// The format this converter reads; a buffer in another one needs a new converter.
+    public let inputFormat: AVAudioFormat
 
     public init?(from input: AVAudioFormat) {
         guard let c = AVAudioConverter(from: input, to: Self.outputFormat) else { return nil }
@@ -18,6 +20,7 @@ public final class PCMConverter {
             c.channelMap = [0]
         }
         converter = c
+        inputFormat = input
     }
 
     public func convert(_ buffer: AVAudioPCMBuffer) -> [Int16] {
@@ -162,6 +165,24 @@ public final class MicStreamer: MicrophoneStreaming {
 
     public func start() throws {
         guard !running else { return }
+        try startEngine()
+        running = true
+        // A Bluetooth headset's microphone switches the headset to its call
+        // profile once opened (48 kHz to 16 kHz). AVAudioEngine then stops
+        // itself and posts a configuration change: without a restart the
+        // recording is a fraction of a second of silence.
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in self?.restartAfterConfigurationChange() }
+    }
+
+    private var configObserver: NSObjectProtocol?
+    /// Restarts after configuration changes in this capture (bounded, so a
+    /// device that keeps changing cannot loop).
+    private var restarts = 0
+    static let maxRestarts = 3
+
+    private func startEngine() throws {
         let input = engine.inputNode
         if var id = deviceID, let unit = input.audioUnit {
             // A device that vanished since Settings listed it: keep the default.
@@ -179,7 +200,28 @@ public final class MicStreamer: MicrophoneStreaming {
             input.removeTap(onBus: 0)
             throw error
         }
-        running = true
+    }
+
+    /// The input device changed format under a running capture: install the
+    /// tap again for the new format and start again. The samples already
+    /// chunked stay; a failed restart ends the capture like a device loss.
+    func restartAfterConfigurationChange() {
+        guard running, restarts < Self.maxRestarts else { return }
+        restarts += 1
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        do {
+            try startEngine()
+        } catch {
+            running = false
+            removeConfigObserver()
+        }
+    }
+
+    private func removeConfigObserver() {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+        configObserver = nil
+        restarts = 0
     }
 
     /// The format the microphone tap is installed with: the input hardware's
@@ -194,6 +236,7 @@ public final class MicStreamer: MicrophoneStreaming {
 
     public func stop() {
         guard running else { return }
+        removeConfigObserver()
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         running = false
@@ -202,7 +245,7 @@ public final class MicStreamer: MicrophoneStreaming {
 
     /// Public so tests can feed generated buffers without a microphone.
     public func handle(_ buf: AVAudioPCMBuffer) {
-        if converter == nil { converter = PCMConverter(from: buf.format) }
+        if converter == nil || converter?.inputFormat != buf.format { converter = PCMConverter(from: buf.format) }
         guard let samples = converter?.convert(buf), !samples.isEmpty else { return }
         onLevel?(AudioLevel.level(samples))
         for c in chunker.push(samples) { onChunk?(c) }

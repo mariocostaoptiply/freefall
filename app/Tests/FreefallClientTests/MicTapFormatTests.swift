@@ -39,3 +39,48 @@ import Testing
         #expect(AudioLevel.rms(samples) > 0.1)
     }
 }
+
+/// A Bluetooth headset's microphone switches the headset to its 16 kHz call
+/// profile once opened. Buffers after the switch arrive in the new format:
+/// they must still become audio, not silence.
+@Suite struct MicFormatSwitchTests {
+    func tone(_ rate: Double, seconds: Double = 0.2) throws -> AVAudioPCMBuffer {
+        let fmt = try #require(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1))
+        let buf = try #require(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(rate * seconds)))
+        buf.frameLength = buf.frameCapacity
+        let data = try #require(buf.floatChannelData)
+        for i in 0..<Int(buf.frameLength) { data[0][i] = 0.25 * sin(2 * .pi * 440 * Float(i) / Float(rate)) }
+        return buf
+    }
+
+    @Test func buffersAfterAFormatSwitchStillBecomeAudio() throws {
+        let mic = MicStreamer()
+        var chunks: [Data] = []
+        mic.onChunk = { chunks.append($0) }
+        mic.handle(try tone(48_000))  // before the headset switched
+        let before = chunks.count
+        #expect(before > 0)
+        let converter = mic.converter
+        mic.handle(try tone(16_000))  // the call profile
+        #expect(mic.converter !== converter, "a buffer in a new format gets a new converter")
+        #expect(mic.converter?.inputFormat.sampleRate == 16_000)
+        let after = chunks.dropFirst(before)
+        #expect(after.count >= 4, "0.2 s at 16 kHz is about five 40 ms chunks")
+        let samples = after.flatMap { d in d.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) } }
+        #expect(AudioLevel.rms(samples) > 0.1, "not silence")
+    }
+
+    @Test func theSameFormatKeepsItsConverter() throws {
+        let mic = MicStreamer()
+        mic.handle(try tone(48_000))
+        let converter = mic.converter
+        mic.handle(try tone(48_000))
+        #expect(mic.converter === converter)
+    }
+
+    @Test func aConfigurationChangeWhileStoppedDoesNothing() {
+        let mic = MicStreamer()
+        mic.restartAfterConfigurationChange()
+        #expect(!mic.running)
+    }
+}
