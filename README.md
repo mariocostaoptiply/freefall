@@ -385,7 +385,8 @@ If your coding agents (Claude Code, Codex, ...) run in [herdr](https://herdr.dev
 
 | Line | What it does |
 |---|---|
-| `herdr agents` | Every agent pane: id, agent, state (working, blocked, idle, done), title and folder |
+| `herdr agents` | Every pane, agents and plain terminals: id, agent, state (working, blocked, idle, done), tab and workspace names, title and folder |
+| `herdr show PANE` | Switches herdr's view to that pane's workspace and tab ("switch to the hollandfood panel"). Types nothing; not run in Guide mode |
 | `herdr read PANE [LINES]` | The last lines of that pane's terminal (default 40, max 120) |
 | `herdr wait PANE [STATE] [SECONDS]` | Until the pane's agent reaches a state (max 120 s; Esc twice stops it) |
 | `herdr prompt PANE "text"` | Submits one line to that pane's agent, after you confirm it |

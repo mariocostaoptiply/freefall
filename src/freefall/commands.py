@@ -568,29 +568,37 @@ def sends_to_agent(cmd: Command) -> bool:
 
 
 def _herdr_line(rest: str, raw: str, index: int, verb_word: str, bad) -> Parsed | None:
-    """herdr agents | herdr read PANE [LINES] | herdr wait PANE [STATE] [SECONDS]
-    | herdr prompt PANE "text"."""
+    """herdr agents | herdr show PANE | herdr read PANE [LINES]
+    | herdr wait PANE [STATE] [SECONDS] | herdr prompt PANE "text"."""
     from . import herdr
 
     tokens = rest.split()
     if not tokens:
-        return None if verb_word[0].isupper() else bad("herdr needs agents, read PANE, wait PANE or prompt PANE")
+        return (
+            None
+            if verb_word[0].isupper()
+            else bad("herdr needs agents, show PANE, read PANE, wait PANE or prompt PANE")
+        )
     op = tokens[0].lower()
     args = tokens[1:]
     if op in {"agents", "list", "status"}:
         if args:
             return bad("herdr agents takes no arguments")
         return Command("herdr", {"op": "agents"}, raw, index)
-    if op not in {"read", "wait", "prompt"}:
+    if op not in {"show", "read", "wait", "prompt"}:
         if verb_word[0].isupper():
             return None  # "Herdr is a terminal..." is prose
         return bad(
-            f"unknown herdr command {op!r}: use agents, read PANE [LINES], wait PANE [STATE] [SECONDS] "
+            f"unknown herdr command {op!r}: use agents, show PANE, read PANE [LINES], wait PANE [STATE] [SECONDS] "
             'or prompt PANE "text"'
         )
     if not args or not herdr.PANE_ID.fullmatch(args[0]):
         return bad(f"herdr {op} needs a pane id like w6:pG (herdr agents lists them)")
     pane, args = args[0], args[1:]
+    if op == "show":
+        if args:
+            return bad("herdr show takes only a pane id: herdr show w5:pE")
+        return Command("herdr", {"op": "show", "pane": pane}, raw, index)
     if op == "prompt":
         tail = rest.strip()[len(tokens[0]) :].strip()[len(pane) :].strip()
         if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]) or _unterminated_quote(tail):

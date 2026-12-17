@@ -678,8 +678,8 @@ class Brain:
             return True
         if not self.cfg.guide and not self._releasing and (self._refused_turn or self._type_too_long(cmd)):
             return True  # a type line too long for this backend, and the rest of its turn
-        if self.cfg.guide and sends_to_agent(cmd):
-            return True  # Guide never acts: reading herdr passes, prompting an agent does not
+        if self.cfg.guide and (sends_to_agent(cmd) or (cmd.verb == "herdr" and cmd.args.get("op") == "show")):
+            return True  # Guide never acts: reading herdr passes, switching its view or prompting does not
         return self.cfg.guide and cmd.verb not in GUIDE_VERBS
 
     def _lets_go(self, cmd: Command) -> bool:
@@ -1634,8 +1634,9 @@ class Brain:
         self._finish_timing(timing)
 
     async def _herdr(self, cmd: Command, timing: ActionTiming) -> None:
-        """Run one `herdr ...` line here in the brain (herdr.py). It only
-        reads panes; what it returns goes into the next turn's context."""
+        """Run one `herdr ...` line here in the brain (herdr.py). It reads
+        panes or switches what herdr shows (never types into one); what it
+        returns goes into the next turn's context."""
         timing.extra["verdict"] = "allow"
         a = cmd.args
         op = a["op"]
@@ -1656,6 +1657,18 @@ class Brain:
                 agents = await self.herdr.agents()
                 body = herdr_mod.describe_agents(agents)
                 status = f"ok, {len(agents)} panes"
+            elif op == "show":
+                shown = await self.herdr.show(a["pane"])
+                where = ", ".join(
+                    part
+                    for part in (
+                        f'tab "{shown.tab}"' if shown.tab else "",
+                        f'workspace "{shown.workspace}"' if shown.workspace else "",
+                    )
+                    if part
+                )
+                body = f"herdr now shows {a['pane']}" + (f" ({where})" if where else "")
+                status = "shown"
             elif op == "read":
                 body = await self.herdr.read(a["pane"], a["lines"]) or "(nothing on screen)"
                 status = "ok"

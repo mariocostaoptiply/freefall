@@ -69,9 +69,15 @@ class Agent:
     title: str = ""
     cwd: str = ""
     focused: bool = False
+    tab: str = ""  # the tab's label in herdr ("HollandFood"), when it has one
+    workspace: str = ""  # the workspace's label ("GeneralWork")
 
     def line(self) -> str:
         parts = [self.pane, self.agent or "terminal", self.status or "unknown"]
+        if self.tab:
+            parts.append(f"tab {json.dumps(self.tab, ensure_ascii=False)}")
+        if self.workspace:
+            parts.append(f"workspace {json.dumps(self.workspace, ensure_ascii=False)}")
         if self.title:
             parts.append(json.dumps(self.title, ensure_ascii=False))
         if self.cwd:
@@ -103,9 +109,12 @@ def _home_short(path: str) -> str:
     return path
 
 
-def _agent(raw: dict) -> Agent:
-    title = str(raw.get("terminal_title_stripped") or raw.get("terminal_title") or "")
-    title = clean_text(title, MAX_TITLE_CHARS).replace("\n", " ")
+def _label(text: object) -> str:
+    return clean_text(str(text or ""), MAX_TITLE_CHARS).replace("\n", " ")
+
+
+def _agent(raw: dict, tabs: dict[str, str] | None = None, workspaces: dict[str, str] | None = None) -> Agent:
+    title = _label(raw.get("terminal_title_stripped") or raw.get("terminal_title"))
     status = str(raw.get("agent_status") or "unknown")
     return Agent(
         pane=str(raw.get("pane_id") or ""),
@@ -114,6 +123,8 @@ def _agent(raw: dict) -> Agent:
         title=title,
         cwd=_home_short(str(raw.get("foreground_cwd") or raw.get("cwd") or "")),
         focused=bool(raw.get("focused")),
+        tab=(tabs or {}).get(str(raw.get("tab_id") or ""), ""),
+        workspace=(workspaces or {}).get(str(raw.get("workspace_id") or ""), ""),
     )
 
 
@@ -190,16 +201,51 @@ class HerdrBridge:
         except OSError as exc:
             raise HerdrError(f"herdr could not start: {exc.strerror or exc}") from None
 
-    async def agents(self) -> list[Agent]:
-        code, out, err = await self._call(["agent", "list"])
+    async def _list(self, kind: str, key: str) -> list[dict]:
+        code, out, err = await self._call([kind, "list"])
         if code != 0:
             raise HerdrError(_error_message(out, err))
         try:
-            data = json.loads(out)
-            raw = data["result"]["agents"]
+            raw = json.loads(out)["result"][key]
         except (ValueError, KeyError, TypeError):
-            raise HerdrError("herdr agent list returned something unexpected") from None
-        return [_agent(a) for a in raw if isinstance(a, dict)]
+            raise HerdrError(f"herdr {kind} list returned something unexpected") from None
+        return [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
+
+    async def _labels(self, kind: str, key: str, id_key: str) -> dict[str, str]:
+        """Labels by id ("w5:tA" -> "HollandFood"); {} when herdr cannot say."""
+        try:
+            rows = await self._list(kind, key)
+        except HerdrError:
+            return {}
+        return {str(r.get(id_key)): _label(r.get("label")) for r in rows if r.get(id_key) and r.get("label")}
+
+    async def agents(self) -> list[Agent]:
+        """Every pane, agents and plain terminals, with its tab and workspace
+        labels, so "the hollandfood panel" can be matched to a pane."""
+        panes = await self._list("pane", "panes")
+        tabs = await self._labels("tab", "tabs", "tab_id")
+        workspaces = await self._labels("workspace", "workspaces", "workspace_id")
+        return [_agent(p, tabs, workspaces) for p in panes]
+
+    async def show(self, pane: str) -> Agent:
+        """Bring `pane` into view in herdr: focus its workspace, then its tab.
+        Changes only what herdr shows; nothing is typed into any pane."""
+        check_pane(pane)
+        code, out, err = await self._call(["pane", "get", pane])
+        if code != 0:
+            raise HerdrError(_error_message(out, err))
+        try:
+            info = json.loads(out)["result"]["pane"]
+            tab, workspace = str(info["tab_id"]), str(info["workspace_id"])
+        except (ValueError, KeyError, TypeError):
+            raise HerdrError("herdr pane get returned something unexpected") from None
+        for args in (["workspace", "focus", workspace], ["tab", "focus", tab]):
+            code, out, err = await self._call(args)
+            if code != 0:
+                raise HerdrError(_error_message(out, err))
+        tabs = await self._labels("tab", "tabs", "tab_id")
+        workspaces = await self._labels("workspace", "workspaces", "workspace_id")
+        return _agent(info, tabs, workspaces)
 
     async def read(self, pane: str, lines: int = DEFAULT_READ_LINES) -> str:
         check_pane(pane)
@@ -284,7 +330,7 @@ def check_pane(pane: str) -> None:
 
 def describe_agents(agents: list[Agent]) -> str:
     if not agents:
-        return "no agent panes"
+        return "no panes"
     shown = agents[:MAX_AGENTS]
     lines = [a.line() for a in shown]
     if len(agents) > len(shown):
@@ -294,6 +340,7 @@ def describe_agents(agents: list[Agent]) -> str:
 
 def status_summary(agents: list[Agent]) -> str:
     """One short line for a spoken answer: '2 blocked (w6:p1, w7:p3), 1 working, 9 idle'."""
+    agents = [a for a in agents if a.agent]  # plain terminals have no agent status
     if not agents:
         return "No agent panes are open in herdr."
     order = ("blocked", "working", "done", "idle", "unknown")
