@@ -377,7 +377,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 
 ## Watch your coding agents (herdr)
 
-If your coding agents (Claude Code, Codex, ...) run in [herdr](https://herdr.dev) panes, Freefall can read them. Turn it on with `herdr = true` in `~/.freefall/freefall.toml` or `FREEFALL_HERDR=1`; a `freefall.toml` in a cloned repo cannot turn it on.
+If your coding agents (Claude Code, Codex, ...) run in [herdr](https://herdr.dev) panes, Freefall can read them. Turn it on with `herdr = true` at the top of `~/.config/freefall/config.toml` or `FREEFALL_HERDR=1`; a `freefall.toml` in a cloned repo cannot turn it on.
 
 - **Ask by voice.** "Which agents are blocked?", "agent status" or "what are my agents doing?" reads `herdr agent list` and speaks one line ("herdr: 1 blocked (w6:pG), 2 working, 9 idle."), with no model call.
 - **Ask about one agent.** "What is the api agent stuck on?" goes to the planner, which can write the lines below. The brain runs them itself; they never reach the mouse or keyboard.
