@@ -337,9 +337,22 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
+    // Settings and onboarding share the choice even when each has its own installer.
+    private var pendingSpeechChoice: UUID?
+
+    func downloadSpeechModel(_ id: String, using models: SpeechModels) {
+        let choice = UUID()
+        let started = models.install(id) { [weak self] in
+            guard let self, self.pendingSpeechChoice == choice else { return }
+            self.speechModel = id
+        }
+        if started { pendingSpeechChoice = choice }
+    }
+
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
     @Published var speechModel: String {
         didSet {
+            pendingSpeechChoice = nil
             guard speechModel != oldValue else { return }
             defaults.set(speechModel, forKey: "speechModel")
             if !speechModel.isEmpty && live { endLive(notify: true) }

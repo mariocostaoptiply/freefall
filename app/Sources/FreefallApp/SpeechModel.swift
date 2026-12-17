@@ -38,14 +38,16 @@ final class SpeechModels: ObservableObject {
     }
 
     /// Downloads one model (only when the user picked it); `done` gets it once ready.
-    func install(_ id: String, then done: @escaping () -> Void) {
-        guard process == nil, flow.begin(id) else { return }
+    @discardableResult
+    func install(_ id: String, then done: @escaping () -> Void) -> Bool {
+        guard process == nil, flow.begin(id) else { return false }
         removalErrors[id] = nil
         run(["install", id]) { [weak self] line in
             self?.flow.install(line: line)
         } end: { [weak self] _ in
             if self?.flow.ended() == id { done() }
         }
+        return true
     }
 
     func remove(_ id: String) {
@@ -152,7 +154,7 @@ struct SpeechRecognitionSection: View {
                 switch models.state(m.id) {
                 case .checking, .unavailable: ProgressView().controlSize(.small)
                 case .missing, .failed:
-                    Button("Download") { models.install(m.id) { state.speechModel = m.id } }
+                    Button("Download") { state.downloadSpeechModel(m.id, using: models) }
                         .disabled(models.working != nil || models.needsRuntime)
                 case .downloading(let p):
                     ProgressView(value: p).frame(width: 110)
