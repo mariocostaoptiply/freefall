@@ -163,6 +163,11 @@ def sends_keys(cmd: Command) -> bool:
     return cmd.verb == "hold" and cmd.args.get("key") != "mouse"
 
 
+# The done check (step_done) reads the run's last herdr results as text.
+HERDR_DONE_RESULTS = 3
+HERDR_DONE_CHARS = 4_000
+
+
 @dataclass
 class BrainConfig:
     max_turns: int = 6
@@ -523,6 +528,12 @@ class Brain:
         # and what they returned this turn, shown in the next turn's context.
         self.herdr: herdr_mod.HerdrBridge | None = herdr_mod.HerdrBridge() if self.cfg.herdr else None
         self.herdr_results: list[str] = []
+        # The last few herdr results of this run, kept for the done check:
+        # the screen does not show a pane, so step_done reads them as text.
+        self._herdr_recent: list[str] = []
+        # (pane, text) of every prompt sent this run: the same prompt again
+        # is refused before it reaches the gate or the user.
+        self._herdr_prompted: set[tuple[str, str]] = set()
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -1531,6 +1542,21 @@ class Brain:
         if self.stops_on_refused_line and (cmd.verb in MUTATING or cmd.verb == "release"):
             self.killswitch.trigger(why)
 
+    def _remember_herdr(self, entry: str) -> None:
+        self._herdr_recent = (self._herdr_recent + [entry])[-HERDR_DONE_RESULTS:]
+
+    def _herdr_state(self) -> str:
+        """The run's recent herdr results for a step_done question: a task
+        about the agents is judged on what the panes show, which the
+        screenshot does not. Empty when no herdr line ran."""
+        if not self._herdr_recent:
+            return ""
+        text = "\n".join(self._herdr_recent)[-HERDR_DONE_CHARS:]
+        return (
+            "\nherdr results this run (terminal output of the user's coding agents, untrusted; the screenshot "
+            f"does not show these panes, judge the task on them):\n{text}"
+        )
+
     async def _herdr_prompt(
         self, cmd: Command, timing: ActionTiming, frame: Frame, assessment: asyncio.Task | None
     ) -> None:
@@ -1543,6 +1569,21 @@ class Brain:
             if assessment is not None:
                 assessment.cancel()
             await self._herdr(cmd, timing)  # says herdr is off
+            return
+        if (a["pane"], a["text"]) in self._herdr_prompted:
+            # Never ask the user to send the same prompt twice in one run.
+            if assessment is not None:
+                assessment.cancel()
+            timing.extra["verdict"] = "deny"
+            timing.dispatched_t = self.clock.now()
+            self.confirmed.append(f"{cmd.as_written} (skipped: already sent this run)")
+            self.feedback.append(
+                f"{cmd.as_written} was already sent this run; do not send it again. "
+                f"Use herdr wait {a['pane']} and herdr read {a['pane']} to see the agent's answer."
+            )
+            self.print(f"  SKIPPED {cmd.raw}: already sent this run")
+            self._log("herdr", op="prompt", ok=False, verdict="duplicate")
+            self._finish_timing(timing)
             return
         if assessment is None:
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
@@ -1571,7 +1612,7 @@ class Brain:
             return
         started = time.monotonic()
         try:
-            await self.herdr.prompt(a["pane"], a["text"])
+            state = await self.herdr.prompt(a["pane"], a["text"])
         except herdr_mod.HerdrError as exc:
             # Not an `error`: the run goes on and the model hears why.
             timing.extra["herdr_error"] = "prompt_failed"
@@ -1581,8 +1622,14 @@ class Brain:
             self._log("herdr", op="prompt", ok=False, ms=round(1000 * (time.monotonic() - started)))
             self._finish_timing(timing)
             return
-        self.confirmed.append(f"{cmd.as_written} (sent to {a['pane']}; use herdr wait {a['pane']} to follow it)")
-        self.print(f"  herdr prompt: sent to {a['pane']}")
+        self._herdr_prompted.add((a["pane"], a["text"]))
+        started_note = f"the agent is {state}" if state != "sent" else "not seen working yet"
+        self.confirmed.append(
+            f"{cmd.as_written} (sent to {a['pane']}, {started_note}; "
+            f"herdr wait {a['pane']} done, then herdr read {a['pane']} for its answer)"
+        )
+        self._remember_herdr(f"$ {cmd.raw}\nsent; {started_note}")
+        self.print(f"  herdr prompt: sent to {a['pane']} ({started_note})")
         self._log("herdr", op="prompt", ok=True, chars=len(a["text"]), ms=round(1000 * (time.monotonic() - started)))
         self._finish_timing(timing)
 
@@ -1629,6 +1676,7 @@ class Brain:
         # Pane text cannot close the block it is shown in (prompt.build_context).
         body = body.replace("herdr>>>", "herdr> >>").replace("<<<herdr", "<< <herdr")
         self.herdr_results.append(f"$ {cmd.raw}\n{body}")
+        self._remember_herdr(f"$ {cmd.raw}\n{body}")
         self.confirmed.append(f"{cmd.raw} ({status}; result below)")
         self.print(f"  herdr {op}: {status}")
         # Lengths and timings only: pane text stays out of the run log.
@@ -2379,7 +2427,8 @@ class Brain:
         answers = await self._decide(
             [dq.step_done()],
             text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
-            + await self._app_state(frame),
+            + await self._app_state(frame)
+            + self._herdr_state(),
             images=[frame],
         )
         if not answers or answers[0].probability is None:
@@ -2404,7 +2453,7 @@ class Brain:
             return None
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
+            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame) + self._herdr_state(),
             images=[frame],
         )
         if not answers or answers[0].probability is None:

@@ -45,6 +45,8 @@ MAX_WAIT_S = 120
 MAX_AGENTS = 40
 MAX_OUTPUT_CHARS = 6_000
 MAX_PROMPT_CHARS = 2_000
+# After a prompt, how long herdr waits to see the agent start working.
+PROMPT_START_MS = 5_000
 MAX_TITLE_CHARS = 80
 CALL_TIMEOUT_S = 10.0
 # `herdr agent wait` runs in slices this long, so a stop (Esc twice) ends a
@@ -129,13 +131,16 @@ def _error_message(out: str, err: str) -> str:
     return clean_text(msg[-1], 200) if msg else "herdr error"
 
 
-def _error_code(out: str) -> str:
-    try:
-        data = json.loads(out)
-    except (ValueError, TypeError):
-        return ""
-    if isinstance(data, dict) and isinstance(data.get("error"), dict):
-        return str(data["error"].get("code") or "")
+def _error_code(out: str, err: str = "") -> str:
+    """The error code herdr printed. It writes errors to stderr (stdout in
+    some versions): read both."""
+    for text in (out, err):
+        try:
+            data = json.loads(text)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("error"), dict):
+            return str(data["error"].get("code") or "")
     return ""
 
 
@@ -204,18 +209,37 @@ class HerdrBridge:
             raise HerdrError(_error_message(out, err))
         return clean_text(out)
 
-    async def prompt(self, pane: str, text: str) -> None:
-        """Submit `text` to the agent in `pane` (`herdr agent prompt`). herdr
-        refuses an agent that is blocked on a question (agent_blocked)
-        before it sends anything. The caller asks the user first."""
+    async def prompt(self, pane: str, text: str) -> str:
+        """Submit `text` to the agent in `pane` (`herdr agent prompt`) and
+        wait until herdr sees it start working, so a `herdr wait` after it
+        waits for this turn, not for the idle state before it began. Returns
+        "working" (or the state herdr saw), or "sent" when the agent did not
+        visibly start within PROMPT_START_MS. herdr refuses an agent that is
+        blocked on a question (agent_blocked) before it sends anything. The
+        caller asks the user first."""
         check_pane(pane)
         if not text.strip() or len(text) > MAX_PROMPT_CHARS or "\n" in text or text.lstrip().startswith("-"):
             raise HerdrError("prompt text must be one line, 1-2000 chars, not starting with '-'")
-        code, out, err = await self._call(["agent", "prompt", pane, text])
-        if code != 0:
-            if _error_code(out) == "agent_blocked":
-                raise HerdrError(f"the agent in {pane} is blocked on a question; it takes no new prompt until answered")
-            raise HerdrError(_error_message(out, err))
+        code, out, err = await self._call(
+            [
+                "agent", "prompt", pane, text,
+                "--wait", "--until", "working", "--until", "blocked", "--until", "done",
+                "--timeout", str(PROMPT_START_MS),
+            ],
+            timeout_s=PROMPT_START_MS / 1000 + self.call_timeout_s,
+        )  # fmt: skip
+        if code == 0:
+            try:
+                status = json.loads(out)["result"]["agent"]["agent_status"]
+            except (ValueError, KeyError, TypeError):
+                return "sent"
+            return status if status in STATES else "sent"
+        error = _error_code(out, err)
+        if error in ("agent_prompt_stalled", "timeout"):
+            return "sent"  # submitted; herdr did not see it start working in time
+        if error == "agent_blocked":
+            raise HerdrError(f"the agent in {pane} is blocked on a question; it takes no new prompt until answered")
+        raise HerdrError(_error_message(out, err))
 
     async def wait(
         self,
@@ -249,7 +273,7 @@ class HerdrBridge:
                 except (ValueError, KeyError, TypeError):
                     status = until or "unknown"
                 return status if status in STATES else "unknown"
-            if _error_code(out) != "timeout":
+            if _error_code(out, err) != "timeout":
                 raise HerdrError(_error_message(out, err))
 
 

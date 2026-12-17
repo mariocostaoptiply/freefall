@@ -397,7 +397,7 @@ The first three only read. A prompt goes to an agent that can run commands of it
 - **One line, up to 2,000 characters**, not starting with `-` (herdr would read it as an option).
 - **A blocked agent takes no prompt.** herdr refuses it until you answer the agent's question yourself.
 
-Pane text goes to your model provider like the screen does, marked as untrusted data, with escape codes removed, key-like tokens scrubbed and the length capped. Run logs record the lengths and timings of herdr calls, never the pane text. Private mode, which shares one app only, turns herdr off.
+Pane text goes to your model provider like the screen does, and the last few herdr results go to the decision model when it checks whether a task is done (the screenshot does not show the panes), marked as untrusted data, with escape codes removed, key-like tokens scrubbed and the length capped. Run logs record the lengths and timings of herdr calls, never the pane text. Private mode, which shares one app only, turns herdr off.
 
 ## Use any model
 

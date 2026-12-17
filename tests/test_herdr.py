@@ -483,7 +483,10 @@ def test_the_deny_rules_read_the_prompt_text():
 def test_the_bridge_sends_the_prompt_as_one_argument():
     b, runner = bridge(prompt=(0, '{"id":"cli:agent:prompt","result":{}}', ""))
     asyncio.run(b.prompt("w6:pG", "fix it; then `echo $HOME`"))
-    assert runner.calls == [["/usr/local/bin/herdr", "agent", "prompt", "w6:pG", "fix it; then `echo $HOME`"]]
+    assert runner.calls[0][:5] == ["/usr/local/bin/herdr", "agent", "prompt", "w6:pG", "fix it; then `echo $HOME`"]
+    assert runner.calls[0][5:] == [
+        "--wait", "--until", "working", "--until", "blocked", "--until", "done", "--timeout", "5000"
+    ]  # fmt: skip
 
 
 def test_a_blocked_agent_takes_no_prompt():
@@ -514,7 +517,7 @@ def test_an_approved_prompt_is_sent():
     result = asyncio.run(brain.run("tell the api agent to run the tests"))
     assert result.status == "done"
     assert asked == [('herdr prompt w6:pG "run the tests"', "sends a prompt to the coding agent in w6:pG")]
-    assert runner.calls == [["/usr/local/bin/herdr", "agent", "prompt", "w6:pG", "run the tests"]]
+    assert [c[1:5] for c in runner.calls] == [["agent", "prompt", "w6:pG", "run the tests"]]
     assert "sent to w6:pG" in context_of(provider, 1)
 
 
@@ -590,3 +593,91 @@ def test_a_session_asks_in_the_app_before_prompting_an_agent(monkeypatch):
             await asyncio.wait_for(s.job, 5)
 
     asyncio.run(run())
+
+
+# --------------------------------------------- fixes from the first live run
+
+
+def test_wait_keeps_waiting_when_herdr_reports_timeout_on_stderr():
+    # herdr 0.9 prints its errors to stderr, stdout stays empty.
+    b, runner = bridge(wait=[(1, "", WAIT_TIMEOUT), (1, "", WAIT_TIMEOUT), (0, wait_ok("done"), "")])
+    assert asyncio.run(b.wait("w7:p1", "done", 30)) == "done"
+    assert len(runner.calls) == 3
+
+
+def test_errors_on_stderr_carry_their_code():
+    blocked = json.dumps({"error": {"code": "agent_blocked", "message": "agent is blocked"}})
+    b, _ = bridge(prompt=(1, "", blocked))
+    with pytest.raises(herdr.HerdrError, match="blocked on a question"):
+        asyncio.run(b.prompt("w6:pG", "continue"))
+
+
+@pytest.mark.parametrize(
+    "answer, state",
+    [
+        ((0, wait_ok("working"), ""), "working"),
+        ((0, "{}", ""), "sent"),
+        ((1, "", json.dumps({"error": {"code": "agent_prompt_stalled", "message": "stalled"}})), "sent"),
+    ],
+)
+def test_prompt_reports_whether_the_agent_started(answer, state):
+    b, _ = bridge(prompt=answer)
+    assert asyncio.run(b.prompt("w6:pG", "go")) == state
+
+
+def test_the_same_prompt_is_never_asked_twice_in_a_run():
+    brain, provider, runner, asked, _ = live_brain(
+        ['herdr prompt w7:p1 "say hello"\n', 'herdr prompt w7:p1 "say hello"\n', 'done "ok"\n'],
+        {"prompt": (0, wait_ok("working"), "")},
+        approve=True,
+    )
+    asyncio.run(brain.run("tell the agent in w7:p1 to say hello"))
+    assert len(asked) == 1 and len(runner.calls) == 1
+    assert "was already sent this run; do not send it again" in context_of(provider, 2)
+
+
+class StepDone(FakeDecider):
+    """Says done only when the question text shows the agent's answer."""
+
+    def __init__(self):
+        super().__init__({"risk": 0, "step_done": 0.1})
+        self.texts = []
+
+    async def decide(self, questions, *, text="", images=(), state=None):
+        self.texts.append(text)
+        answers = await super().decide(questions, text=text, images=images, state=state)
+        if "Hello! How can I help" in text:
+            for a in answers:
+                if a.name == "step_done":
+                    a.probability = 0.9
+        return answers
+
+
+def test_the_done_check_reads_the_herdr_results():
+    b, _ = bridge(
+        prompt=(0, wait_ok("working"), ""),
+        wait=[(0, wait_ok("done"), "")],
+        read=(0, "❯ say hello\n⏺ Hello! How can I help?\n", ""),
+    )
+    brain, provider, backend, _ = make(
+        [
+            'herdr prompt w7:p1 "say hello"\n',
+            "herdr wait w7:p1 done 30\nherdr read w7:p1 20\n",
+            'done "The agent said hello."\n',
+        ],
+        fake_bridge=b,
+        herdr=True,
+        dry_run=False,
+        verify_done=True,
+    )
+    decider = StepDone()
+
+    async def yes(cmd, verdict):
+        return True
+
+    brain.decider = decider
+    brain.gate = SafetyGate(decider, live=True, confirm=yes)
+    result = asyncio.run(brain.run("tell the agent in w7:p1 to say hello"))
+    assert result.status == "done", result
+    judged = decider.texts[-1]
+    assert "herdr results this run" in judged and "Hello! How can I help" in judged
