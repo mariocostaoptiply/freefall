@@ -14,6 +14,7 @@ Stop words are whole utterances only, so "stop the timer" stays a task.
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 
@@ -24,6 +25,13 @@ from .vad import rms_dbfs
 # still gets through; a noisy room does too and is left to the transcript check.
 SILENCE_DBFS = -55.0
 _WINDOW_S = 0.03
+
+
+def peak_dbfs(pcm: bytes) -> float:
+    """The loudest sample of 16-bit PCM in dBFS (-120 for silence)."""
+    samples = memoryview(pcm[: len(pcm) // 2 * 2]).cast("h")
+    peak = max((abs(v) for v in samples), default=0)
+    return 20 * math.log10(peak / 32768) if peak else -120.0
 
 
 def heard_speech(pcm: bytes, rate: int) -> bool:

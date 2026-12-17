@@ -21,7 +21,7 @@ from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
-from ..audio.utterance import clean_transcript, heard_speech, is_stop
+from ..audio.utterance import clean_transcript, heard_speech, is_stop, peak_dbfs
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
@@ -650,12 +650,24 @@ class Session:
                 text = await early.take()
                 if text is not None and self.telemetry:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
+            speech = None
             if text is None:
                 # Silence is never transcribed (nor sent to a cloud speech service).
-                text = await self.transcribe(pcm) if heard_speech(pcm, 24000) else ""
+                speech = heard_speech(pcm, 24000)
+                text = await self.transcribe(pcm) if speech else ""
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
+            raw_chars = len(text)
             text = clean_transcript(text)
+            if pcm:
+                # Where a recording got lost, never its words: length, loudest
+                # level, whether it passed the silence check, and the text size.
+                log(
+                    f"push to talk: {len(pcm) / 48000:.1f} s of audio, peak {peak_dbfs(pcm):.0f} dBFS"
+                    f" ({'speech' if speech else 'silence' if speech is False else 'transcribed early'}),"
+                    f" {len(text)} chars heard"
+                    + (f" ({raw_chars} before noise tags were removed)" if raw_chars != len(text) else "")
+                )
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
