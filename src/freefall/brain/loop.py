@@ -1542,6 +1542,20 @@ class Brain:
         if self.stops_on_refused_line and (cmd.verb in MUTATING or cmd.verb == "release"):
             self.killswitch.trigger(why)
 
+    async def _herdr_preload(self) -> None:
+        """With herdr on, put `herdr agents` in front of the first turn, so a
+        name the user says ("the hooks panel") can be matched to a herdr tab
+        before the model reaches for the screen. A failure only skips it."""
+        if self.herdr is None:
+            return
+        try:
+            agents = await self.herdr.agents()
+        except herdr_mod.HerdrError:
+            return
+        body = herdr_mod.describe_agents(agents)
+        body = body.replace("herdr>>>", "herdr> >>").replace("<<<herdr", "<< <herdr")
+        self.herdr_results.append(f"$ herdr agents (run by the brain before turn 1)\n{body}")
+
     def _remember_herdr(self, entry: str) -> None:
         self._herdr_recent = (self._herdr_recent + [entry])[-HERDR_DONE_RESULTS:]
 
@@ -1667,7 +1681,11 @@ class Brain:
                     )
                     if part
                 )
-                body = f"herdr now shows {a['pane']}" + (f" ({where})" if where else "")
+                body = (
+                    f"herdr now shows {a['pane']}" + (f" ({where})" if where else "")
+                    + ": herdr confirmed its tab is the focused one. The switch is done even when herdr's"
+                    " terminal window is hidden behind other apps in the screenshot."
+                )
                 status = "shown"
             elif op == "read":
                 body = await self.herdr.read(a["pane"], a["lines"]) or "(nothing on screen)"
@@ -2515,6 +2533,7 @@ class Brain:
             )
         utterance = self.transcript[-1] if self.transcript else task
         await self.ground_target(utterance, self.ring.newest() or first)
+        await self._herdr_preload()
         result = RunResult("max_turns")
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)

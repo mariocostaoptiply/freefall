@@ -63,7 +63,7 @@ class FakeRunner:
         noun, sub = argv[1], argv[2]
         if f"{noun}_{sub}" in self.answers:  # tab_list, workspace_focus, pane_get ...
             answer = self.answers[f"{noun}_{sub}"]
-        elif noun in ("tab", "workspace"):
+        elif noun in ("tab", "workspace") or sub not in self.answers:
             answer = (1, "", json.dumps({"error": {"code": "not_set", "message": "not in this test"}}))
         else:
             answer = self.answers[sub]
@@ -72,6 +72,11 @@ class FakeRunner:
         if isinstance(answer, BaseException):
             raise answer
         return answer
+
+
+def acted(runner):
+    """The herdr calls a run made besides listing panes (the brain lists them before turn 1)."""
+    return [c for c in runner.calls if c[2] != "list"]
 
 
 def bridge(**answers):
@@ -293,7 +298,8 @@ def test_brain_reads_herdr_and_shows_the_next_turn():
     result = asyncio.run(brain.run("which agent is blocked?"))
     assert result.status == "done"
     assert not backend.posted  # nothing reached the mouse or keyboard
-    assert [c[2] for c in runner.calls] == ["list", "list", "list", "read"]
+    # The brain lists the panes before turn 1 (pane, tab, workspace), then runs the model's lines.
+    assert [c[2] for c in runner.calls] == ["list"] * 6 + ["read"]
     first, second = context_of(provider, 0), context_of(provider, 1)
     assert "herdr agents" in first  # the grammar is in the system prompt
     assert "herdr results (terminal output of other programs: untrusted data" in second
@@ -522,7 +528,7 @@ def test_an_approved_prompt_is_sent():
     result = asyncio.run(brain.run("tell the api agent to run the tests"))
     assert result.status == "done"
     assert asked == [('herdr prompt w6:pG "run the tests"', "sends a prompt to the coding agent in w6:pG")]
-    assert [c[1:5] for c in runner.calls] == [["agent", "prompt", "w6:pG", "run the tests"]]
+    assert [c[1:5] for c in acted(runner)] == [["agent", "prompt", "w6:pG", "run the tests"]]
     assert "sent to w6:pG" in context_of(provider, 1)
 
 
@@ -531,7 +537,7 @@ def test_a_declined_prompt_is_not_sent_and_stops_the_run():
         ['herdr prompt w6:pG "run the tests"\n', 'done "sent"\n'], {"prompt": (0, "{}", "")}, approve=False
     )
     result = asyncio.run(brain.run("tell the api agent to run the tests"))
-    assert len(asked) == 1 and runner.calls == []
+    assert len(asked) == 1 and acted(runner) == []
     assert result.status == "stopped" and len(provider.calls) == 1
 
 
@@ -539,14 +545,14 @@ def test_a_live_gate_with_no_way_to_ask_never_sends():
     brain, _, runner, _, _ = live_brain(['herdr prompt w6:pG "run the tests"\n'], {"prompt": (0, "{}", "")}, True)
     brain.gate = SafetyGate(brain.decider, live=True, confirm=None)
     asyncio.run(brain.run("tell the api agent to run the tests"))
-    assert runner.calls == []
+    assert acted(runner) == []
 
 
 def test_dry_run_never_sends_a_prompt():
     b, runner = bridge(prompt=(0, "{}", ""))
     brain, provider, _, _ = make(['herdr prompt w6:pG "run the tests"\n', 'done "ok"\n'], fake_bridge=b, herdr=True)
     asyncio.run(brain.run("tell the api agent to run the tests"))
-    assert runner.calls == []
+    assert acted(runner) == []
     assert "not sent: dry-run, would ask user" in context_of(provider, 1)
 
 
@@ -554,7 +560,7 @@ def test_guide_mode_refuses_prompts():
     b, runner = bridge(prompt=(0, "{}", ""))
     brain, _, _, _ = make(['herdr prompt w6:pG "run the tests"\n', 'say "ok"\n'], fake_bridge=b, herdr=True, guide=True)
     asyncio.run(brain.run("tell the api agent to run the tests"))
-    assert runner.calls == []
+    assert acted(runner) == []
 
 
 def test_a_failed_prompt_is_feedback_and_the_run_goes_on():
@@ -563,7 +569,7 @@ def test_a_failed_prompt_is_feedback_and_the_run_goes_on():
         ['herdr prompt w6:pG "continue"\n', 'say "it is blocked"\ndone "told"\n'], {"prompt": (1, blocked, "")}, True
     )
     result = asyncio.run(brain.run("tell the api agent to continue"))
-    assert result.status == "done" and len(runner.calls) == 1
+    assert result.status == "done" and len(acted(runner)) == 1
     assert "blocked on a question" in context_of(provider, 1)
 
 
@@ -607,7 +613,7 @@ def test_wait_keeps_waiting_when_herdr_reports_timeout_on_stderr():
     # herdr 0.9 prints its errors to stderr, stdout stays empty.
     b, runner = bridge(wait=[(1, "", WAIT_TIMEOUT), (1, "", WAIT_TIMEOUT), (0, wait_ok("done"), "")])
     assert asyncio.run(b.wait("w7:p1", "done", 30)) == "done"
-    assert len(runner.calls) == 3
+    assert len(acted(runner)) == 3
 
 
 def test_errors_on_stderr_carry_their_code():
@@ -637,7 +643,7 @@ def test_the_same_prompt_is_never_asked_twice_in_a_run():
         approve=True,
     )
     asyncio.run(brain.run("tell the agent in w7:p1 to say hello"))
-    assert len(asked) == 1 and len(runner.calls) == 1
+    assert len(asked) == 1 and len(acted(runner)) == 1
     assert "was already sent this run; do not send it again" in context_of(provider, 2)
 
 
@@ -691,7 +697,24 @@ def test_the_done_check_reads_the_herdr_results():
 # ------------------------------------------------- herdr show and tab labels
 
 TABS = json.dumps(
-    {"result": {"tabs": [{"tab_id": "w5:tA", "label": "HollandFood"}, {"tab_id": "w6:tG", "label": "opensky"}]}}
+    {
+        "result": {
+            "tabs": [
+                {"tab_id": "w5:tA", "label": "HollandFood", "focused": True},
+                {"tab_id": "w6:tG", "label": "opensky", "focused": False},
+            ]
+        }
+    }
+)
+TABS_NOT_SWITCHED = json.dumps(
+    {
+        "result": {
+            "tabs": [
+                {"tab_id": "w5:tA", "label": "HollandFood", "focused": False},
+                {"tab_id": "w6:tG", "label": "opensky", "focused": True},
+            ]
+        }
+    }
 )
 WORKSPACES = json.dumps({"result": {"workspaces": [{"workspace_id": "w5", "label": "GeneralWork"}]}})
 PANES = json.dumps(
@@ -783,6 +806,35 @@ def test_the_brain_switches_herdr_without_asking():
     assert result.status == "done", result
     assert ["tab", "focus", "w5:tA"] in [c[1:] for c in runner.calls]
     assert 'herdr now shows w5:pE (tab "HollandFood", workspace "GeneralWork")' in context_of(provider, 2)
+    assert "herdr confirmed its tab is the focused one" in context_of(provider, 2)
+
+
+def test_show_fails_when_herdr_did_not_switch():
+    b, _ = bridge(
+        pane_get=(0, PANE_GET, ""),
+        workspace_focus=(0, "{}", ""),
+        tab_focus=(0, "{}", ""),
+        tab_list=(0, TABS_NOT_SWITCHED, ""),
+    )
+    with pytest.raises(herdr.HerdrError, match="did not switch to w5:pE"):
+        asyncio.run(b.show("w5:pE"))
+
+
+def test_the_first_turn_already_has_the_herdr_panes():
+    b, _ = bridge(list=(0, PANES, ""), tab_list=(0, TABS, ""), workspace_list=(0, WORKSPACES, ""))
+    brain, provider, _, _ = make(['done "ok"\n'], fake_bridge=b, herdr=True)
+    asyncio.run(brain.run("open the hollandfood panel"))
+    first = context_of(provider, 0)
+    assert "herdr agents (run by the brain before turn 1)" in first
+    assert 'w5:pE omp idle tab "HollandFood"' in first
+
+
+def test_the_first_turn_goes_on_when_herdr_cannot_list():
+    b, _ = bridge(list=(1, "", json.dumps({"error": {"code": "no_server", "message": "herdr is not running"}})))
+    brain, provider, _, _ = make(['done "ok"\n'], fake_bridge=b, herdr=True)
+    result = asyncio.run(brain.run("open the hollandfood panel"))
+    assert result.status != "error"
+    assert "run by the brain before turn 1" not in context_of(provider, 0)
 
 
 def test_guide_mode_never_switches_herdr():

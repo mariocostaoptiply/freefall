@@ -228,8 +228,9 @@ class HerdrBridge:
         return [_agent(p, tabs, workspaces) for p in panes]
 
     async def show(self, pane: str) -> Agent:
-        """Bring `pane` into view in herdr: focus its workspace, then its tab.
-        Changes only what herdr shows; nothing is typed into any pane."""
+        """Bring `pane` into view in herdr: focus its workspace, then its tab,
+        then check with herdr that the tab is the focused one (HerdrError if
+        not). Changes only what herdr shows; nothing is typed into any pane."""
         check_pane(pane)
         code, out, err = await self._call(["pane", "get", pane])
         if code != 0:
@@ -243,9 +244,14 @@ class HerdrBridge:
             code, out, err = await self._call(args)
             if code != 0:
                 raise HerdrError(_error_message(out, err))
-        tabs = await self._labels("tab", "tabs", "tab_id")
+        rows = await self._list("tab", "tabs")
+        if not any(str(r.get("tab_id")) == tab and r.get("focused") for r in rows):
+            raise HerdrError(f"herdr did not switch to {pane}: its tab {tab} is not the focused tab")
+        tabs = {str(r.get("tab_id")): _label(r.get("label")) for r in rows if r.get("tab_id") and r.get("label")}
         workspaces = await self._labels("workspace", "workspaces", "workspace_id")
-        return _agent(info, tabs, workspaces)
+        shown = _agent(info, tabs, workspaces)
+        shown.focused = True
+        return shown
 
     async def read(self, pane: str, lines: int = DEFAULT_READ_LINES) -> str:
         check_pane(pane)
