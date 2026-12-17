@@ -86,6 +86,7 @@ struct PopoverView: View {
         case .connecting: return ("Connecting", P.hold)
         case .unreachable: return ("Not reachable", P.cutaway)
         case .connected:
+            if let warning = state.menuBarMicWarning { return (warning, P.cutaway) }
             let s = state.menuBarActivity.displayLabel
             return s == .idle ? ("Ready", P.landed) : (s.word, s.dot)
         }

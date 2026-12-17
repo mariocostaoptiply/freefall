@@ -90,12 +90,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.overlay.model.visible = state.showBuddy
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
-        indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
-            .combineLatest(state.$label, state.$listening)
-            .sink { [weak self] _ in
-                // Published emits before the properties are set.
-                DispatchQueue.main.async { self?.refreshIndicator() }
-            }
+        indicatorObserver = state.observeMenuBar { [weak self] in
+            // Published emits before the properties are set.
+            DispatchQueue.main.async { self?.refreshIndicator() }
+        }
         state.showDisclosure = { [weak self] in
             guard let self, self.windows["onboarding"]?.isVisible != true else { return }
             self.show("disclosure")
@@ -332,21 +330,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let item = statusItem, let b = item.button else { return }
         let activity = state.menuBarActivity
         b.image = StatusIcon.image(running: activity.isActive)
-        let label = activity.displayLabel
-        let word = label == .idle ? "" : ", \(label.word)"
         if state.status == .connected {
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading
             b.title = " " + state.menuBarTitle
-            b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
-            b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
+            let warning = state.menuBarMicWarning.map { "\($0). " } ?? ""
+            b.toolTip = "\(warning)\(state.sendingText). Hold \(state.companion.talk.display) to talk."
         } else {
             item.length = NSStatusItem.squareLength
             b.title = ""
             b.imagePosition = .imageOnly
             b.toolTip = "Freefall: hold \(state.companion.talk.display) to talk. Not sending anything."
-            b.setAccessibilityLabel("Freefall\(word)")
         }
+        b.setAccessibilityLabel(state.menuBarAccessibilityLabel)
     }
 
     @objc func togglePopover() {

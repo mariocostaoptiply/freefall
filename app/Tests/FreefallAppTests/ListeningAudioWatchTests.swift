@@ -90,6 +90,77 @@ private func watchState(_ mic: FakeMic) -> AppState {
     #expect(stalledAgain)
 }
 
+@MainActor @Test(arguments: [false, true], [0, 3])
+func menuBarShowsMissingAudioWithTheCompanionHidden(live: Bool, packets: Int) {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    var now: TimeInterval = 10
+    state.audioClock = { now }
+    state.showBuddy = false
+    state.draft = packets == 0 ? "" : "Keep this draft"
+    let draft = state.draft
+    if live { state.setLive(true) } else { state.startListening() }
+    let popover = PopoverView(state: state)
+    let title = state.menuBarTitle
+    let disclosure = state.sendingText
+    let accessible = state.menuBarAccessibilityLabel
+    var updates = 0
+    let observer = state.observeMenuBar { updates += 1 }
+    defer { observer.cancel() }
+    let initial = updates
+    for _ in 0..<packets {
+        now += 0.25
+        mic.emit()
+    }
+    now += 1.75
+    state.checkMicrophoneAudio()
+    #expect(popover.statusText.0 == "Listening")
+    #expect(accessible == "Freefall, Listening. \(disclosure)")
+    #expect(updates == initial)
+
+    now += 0.25
+    state.checkMicrophoneAudio()
+    state.checkMicrophoneAudio()  // No repeat notification on the next check.
+    #expect(updates == initial + 1)
+    #expect(popover.statusText.0 == AppState.noAudioWarning)
+    #expect(state.menuBarAccessibilityLabel == "Freefall, \(AppState.noAudioWarning). \(disclosure)")
+    #expect(state.menuBarActivity.isActive)
+    #expect(state.menuBarTitle == title && state.sendingText == disclosure)
+
+    mic.emit()  // Even silent PCM means packets are arriving again.
+    #expect(updates == initial + 2)
+    #expect(popover.statusText.0 == "Listening")
+    #expect(state.menuBarAccessibilityLabel == accessible)
+    #expect(state.draft == draft)
+    if live { state.endLive(notify: false) } else { state.stopListening() }
+    #expect(popover.statusText.0 == "Ready")
+}
+
+@MainActor @Test func menuBarKeepsTaskAndConnectionStatusDuringAMicrophoneStall() {
+    let state = watchState(FakeMic())
+    var now: TimeInterval = 0
+    state.audioClock = { now }
+    state.setLive(true)
+    now = 2
+    state.checkMicrophoneAudio()
+    let popover = PopoverView(state: state)
+    for label in [BuddyState.waiting, .working, .thinking, .paused] {
+        state.label = label
+        #expect(popover.statusText.0 == label.word)
+        #expect(state.menuBarAccessibilityLabel == "Freefall, \(label.word). \(state.sendingText)")
+    }
+    state.label = .listening
+    #expect(popover.statusText.0 == AppState.noAudioWarning)
+    state.status = .connecting
+    #expect(popover.statusText.0 == "Connecting")
+    #expect(state.menuBarAccessibilityLabel == "Freefall")
+    state.status = .connected
+    #expect(state.menuBarAccessibilityLabel.contains(AppState.noAudioWarning))
+    state.endLive(notify: false)
+    #expect(popover.statusText.0 == "Ready")
+    #expect(state.menuBarAccessibilityLabel == "Freefall. \(state.sendingText)")
+}
+
 // MARK: - Push to talk
 
 @MainActor @Test func pushToTalkWarnsWhenNoPCMArrivesAndClearsOnRecovery() {

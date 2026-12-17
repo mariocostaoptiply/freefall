@@ -434,7 +434,7 @@ final class AppState: ObservableObject {
     private let audioWatchLock = NSLock()
     private var stopAudioWatch: (() -> Void)?
     private var audioGeneration = 0
-    private var audioWarningShowing = false
+    @Published private var audioWarningShowing = false
     static let noAudioWarning = "No microphone audio"
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
@@ -627,6 +627,27 @@ final class AppState: ObservableObject {
 
     var menuBarActivity: MenuBarActivity {
         MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live)
+    }
+
+    func observeMenuBar(_ changed: @escaping () -> Void) -> AnyCancellable {
+        $status.combineLatest($live, $captureMode, $privateApp)
+            .combineLatest($label, $listening, $audioWarningShowing.removeDuplicates())
+            .sink { _ in changed() }
+    }
+
+    /// The microphone is still open during a stall. Replace only the resting
+    /// Listening label, keeping the active indicator and any task or confirmation.
+    var menuBarMicWarning: String? {
+        guard audioWarningShowing, status == .connected, menuBarActivity.displayLabel == .listening else { return nil }
+        return Self.noAudioWarning
+    }
+
+    var menuBarAccessibilityLabel: String {
+        // A reconnect can leave the mic open. Don't announce Listening during a stall.
+        if status != .connected && audioWarningShowing { return "Freefall" }
+        let word = menuBarMicWarning ?? menuBarActivity.displayLabel.word
+        let name = word.isEmpty ? "Freefall" : "Freefall, \(word)"
+        return status == .connected ? "\(name). \(sendingText)" : name
     }
 
     /// The streaming indicator line, while connected.
