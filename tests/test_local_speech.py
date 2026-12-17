@@ -199,6 +199,7 @@ def test_local_speech_needs_no_key():
 
 
 def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
+    assert local_speech.MODELS["parakeet:v3"].revision == "676e7dfc730a954fba4463b3c03611ab513fa273"
     for spec, m in local_speech.MODELS.items():
         assert len(m.revision) == 40 and all(len(sha) == 64 and size > 0 for _, size, sha in m.files.values())
         assert make_stt(spec, Config()).name == spec
