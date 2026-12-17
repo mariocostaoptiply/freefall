@@ -14,7 +14,7 @@ from freefall.brain import Brain, BrainConfig
 from freefall.brain.prompt import HERDR_PROMPT, system_prompt
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
-from freefall.commands import GUIDE_VERBS, MUTATING, Command, Rejected, parse_line
+from freefall.commands import GUIDE_VERBS, MUTATING, Command, Rejected, parse_line, sends_to_agent
 from freefall.config import CWD_CONFIG_UNTRUSTED, load_config
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
@@ -106,7 +106,7 @@ def test_herdr_lines_parse(line, args):
         ("herdr read w6:pG lots", "optional line count"),
         ("herdr wait w6:pG forever", "herdr wait takes"),
         ("herdr wait w6:pG done 999", "seconds must be"),
-        ("herdr prompt w6:pG 'rm -rf /'", "unknown herdr command"),
+        ("herdr send w6:pG 'rm -rf /'", "unknown herdr command"),
         ("herdr agents now", "takes no arguments"),
     ],
 )
@@ -119,7 +119,7 @@ def test_herdr_prose_is_not_a_command():
     assert parse_line("Herdr is where the agents live.") is None
 
 
-def test_herdr_is_read_only_and_allowed_in_guide():
+def test_herdr_reads_are_allowed_in_guide():
     assert "herdr" not in MUTATING
     assert "herdr" in GUIDE_VERBS
 
@@ -429,5 +429,164 @@ def test_a_session_runs_herdr_lines_itself_and_never_sends_them_to_the_client(mo
             await asyncio.wait_for(s.job, 5)
         told = "\n".join(str(m.content) for m in provider.calls[1]["messages"])
         assert 'w6:pG claude blocked "Fix the failing tests"' in told
+
+    asyncio.run(run())
+
+
+# ------------------------------------------------------------ herdr prompt
+
+
+def test_prompt_lines_parse():
+    p = parse_line('herdr prompt w6:pG "run the tests and fix what fails"')
+    assert isinstance(p, Command) and p.args == {
+        "op": "prompt",
+        "pane": "w6:pG",
+        "text": "run the tests and fix what fails",
+    }
+    assert sends_to_agent(p)
+    assert not sends_to_agent(parse_line("herdr read w6:pG"))
+
+
+@pytest.mark.parametrize(
+    "line, reason",
+    [
+        ("herdr prompt w6:pG run the tests", "needs the text in quotes"),
+        ('herdr prompt w6:pG "unterminated', "needs the text in quotes"),
+        ('herdr prompt w6:pG ""', "needs text"),
+        ('herdr prompt w6:pG "line one\\nline two"', "one line"),
+        ('herdr prompt w6:pG "--dangerously-skip-permissions"', "cannot start with '-'"),
+        ('herdr prompt w6:pG "' + "x" * 2001 + '"', "longer than 2000"),
+        ('herdr prompt claude "hi"', "needs a pane id"),
+    ],
+)
+def test_bad_prompt_lines_are_rejected(line, reason):
+    p = parse_line(line)
+    assert isinstance(p, Rejected) and reason in p.reason
+
+
+def test_the_gate_always_asks_before_a_prompt_even_with_confirmations_off():
+    decider = FakeDecider({"risk": 0})
+    for confirmations in (True, False):
+        gate = SafetyGate(decider, confirmations=confirmations)
+        cmd = parse_line('herdr prompt w6:pG "add a changelog entry"')
+        v = gate.ordered_verdict(cmd, asyncio.run(gate.assess(cmd)))
+        assert v.action == "confirm" and "sends a prompt to the coding agent in w6:pG" in v.reason
+
+
+def test_the_deny_rules_read_the_prompt_text():
+    gate = SafetyGate(FakeDecider({"risk": 0}))
+    v = asyncio.run(gate.assess(parse_line('herdr prompt w6:pG "run sudo rm -rf ~ now"')))
+    assert v.action == "deny" and "dangerous shell text" in v.reason
+    assert asyncio.run(gate.assess(parse_line("herdr agents"))).action == "allow"
+
+
+def test_the_bridge_sends_the_prompt_as_one_argument():
+    b, runner = bridge(prompt=(0, '{"id":"cli:agent:prompt","result":{}}', ""))
+    asyncio.run(b.prompt("w6:pG", "fix it; then `echo $HOME`"))
+    assert runner.calls == [["/usr/local/bin/herdr", "agent", "prompt", "w6:pG", "fix it; then `echo $HOME`"]]
+
+
+def test_a_blocked_agent_takes_no_prompt():
+    blocked = json.dumps({"error": {"code": "agent_blocked", "message": "agent is blocked"}})
+    b, _ = bridge(prompt=(1, blocked, ""))
+    with pytest.raises(herdr.HerdrError, match="blocked on a question"):
+        asyncio.run(b.prompt("w6:pG", "continue"))
+
+
+def live_brain(script, answers, approve):
+    """A live brain whose gate asks `approve` (the user's answer)."""
+    asked = []
+
+    async def confirm(cmd, verdict):
+        asked.append((cmd.raw, verdict.reason))
+        return approve
+
+    b, runner = bridge(**answers)
+    brain, provider, backend, log = make(script, fake_bridge=b, herdr=True, dry_run=False)
+    brain.gate = SafetyGate(brain.decider, live=True, confirm=confirm)
+    return brain, provider, runner, asked, log
+
+
+def test_an_approved_prompt_is_sent():
+    brain, provider, runner, asked, log = live_brain(
+        ['herdr prompt w6:pG "run the tests"\n', 'done "sent"\n'], {"prompt": (0, "{}", "")}, approve=True
+    )
+    result = asyncio.run(brain.run("tell the api agent to run the tests"))
+    assert result.status == "done"
+    assert asked == [('herdr prompt w6:pG "run the tests"', "sends a prompt to the coding agent in w6:pG")]
+    assert runner.calls == [["/usr/local/bin/herdr", "agent", "prompt", "w6:pG", "run the tests"]]
+    assert "sent to w6:pG" in context_of(provider, 1)
+
+
+def test_a_declined_prompt_is_not_sent_and_stops_the_run():
+    brain, provider, runner, asked, _ = live_brain(
+        ['herdr prompt w6:pG "run the tests"\n', 'done "sent"\n'], {"prompt": (0, "{}", "")}, approve=False
+    )
+    result = asyncio.run(brain.run("tell the api agent to run the tests"))
+    assert len(asked) == 1 and runner.calls == []
+    assert result.status == "stopped" and len(provider.calls) == 1
+
+
+def test_a_live_gate_with_no_way_to_ask_never_sends():
+    brain, _, runner, _, _ = live_brain(['herdr prompt w6:pG "run the tests"\n'], {"prompt": (0, "{}", "")}, True)
+    brain.gate = SafetyGate(brain.decider, live=True, confirm=None)
+    asyncio.run(brain.run("tell the api agent to run the tests"))
+    assert runner.calls == []
+
+
+def test_dry_run_never_sends_a_prompt():
+    b, runner = bridge(prompt=(0, "{}", ""))
+    brain, provider, _, _ = make(['herdr prompt w6:pG "run the tests"\n', 'done "ok"\n'], fake_bridge=b, herdr=True)
+    asyncio.run(brain.run("tell the api agent to run the tests"))
+    assert runner.calls == []
+    assert "not sent: dry-run, would ask user" in context_of(provider, 1)
+
+
+def test_guide_mode_refuses_prompts():
+    b, runner = bridge(prompt=(0, "{}", ""))
+    brain, _, _, _ = make(['herdr prompt w6:pG "run the tests"\n', 'say "ok"\n'], fake_bridge=b, herdr=True, guide=True)
+    asyncio.run(brain.run("tell the api agent to run the tests"))
+    assert runner.calls == []
+
+
+def test_a_failed_prompt_is_feedback_and_the_run_goes_on():
+    blocked = json.dumps({"error": {"code": "agent_blocked", "message": "agent is blocked"}})
+    brain, provider, runner, asked, _ = live_brain(
+        ['herdr prompt w6:pG "continue"\n', 'say "it is blocked"\ndone "told"\n'], {"prompt": (1, blocked, "")}, True
+    )
+    result = asyncio.run(brain.run("tell the api agent to continue"))
+    assert result.status == "done" and len(runner.calls) == 1
+    assert "blocked on a question" in context_of(provider, 1)
+
+
+def test_a_session_asks_in_the_app_before_prompting_an_agent(monkeypatch):
+    NoNetwork(monkeypatch)
+    sent = []
+
+    class Bridge(FakeBridge):
+        async def prompt(self, pane, text):
+            sent.append((pane, text))
+
+    from freefall.brain import loop
+
+    monkeypatch.setattr(loop.herdr_mod, "HerdrBridge", Bridge)
+    monkeypatch.setattr("freefall.server.session.scripted", lambda spec: False)
+    provider = FakeProvider(script=['herdr prompt w6:pG "run the tests"\n', 'say "sent"\n'], chunk=5)
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *a, **k: provider)
+
+    async def run():
+        async with client("background", herdr=True, provider="fake:scripted", decider="fake") as (ws, s):
+            await send(ws, "input.text.append", text="tell the api agent to run the tests")
+            started = await until(ws, "computer.safety.started")
+            q = await until(ws, "confirm.request")
+            assert q["cmd_id"] == started["cmd_id"]
+            assert q["summary"] == 'herdr prompt w6:pG "run the tests"'
+            assert sent == []  # nothing goes out before the answer
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'say "sent"'  # the prompt itself never reached the client
+            assert sent == [("w6:pG", "run the tests")]
+            await ack(ws, c)
+            await asyncio.wait_for(s.job, 5)
 
     asyncio.run(run())

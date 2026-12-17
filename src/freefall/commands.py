@@ -107,7 +107,8 @@ COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "copy"}
 # Everything Guide mode lets through. Anything else (including `open`) is
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
-# herdr lines only read panes (herdr.py), so Guide mode lets them through.
+# herdr lines that read panes (herdr.py) pass in Guide mode; `herdr prompt`
+# sends text to an agent, and Brain.refuses refuses it there.
 GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect", "herdr"} | SHOW_VERBS
 # Lines the brain runs itself, never sent to the client: `herdr ...` (herdr.py).
 BRAIN_VERBS = {"herdr"}
@@ -560,26 +561,51 @@ def parse_line(
     return None
 
 
+def sends_to_agent(cmd: Command) -> bool:
+    """`herdr prompt`: text submitted to a coding agent, which can run
+    commands of its own. The gate always asks before it (safety/gate.py)."""
+    return cmd.verb == "herdr" and cmd.args.get("op") == "prompt"
+
+
 def _herdr_line(rest: str, raw: str, index: int, verb_word: str, bad) -> Parsed | None:
-    """herdr agents | herdr read PANE [LINES] | herdr wait PANE [STATE] [SECONDS]."""
+    """herdr agents | herdr read PANE [LINES] | herdr wait PANE [STATE] [SECONDS]
+    | herdr prompt PANE "text"."""
     from . import herdr
 
     tokens = rest.split()
     if not tokens:
-        return None if verb_word[0].isupper() else bad("herdr needs agents, read PANE or wait PANE")
+        return None if verb_word[0].isupper() else bad("herdr needs agents, read PANE, wait PANE or prompt PANE")
     op = tokens[0].lower()
     args = tokens[1:]
     if op in {"agents", "list", "status"}:
         if args:
             return bad("herdr agents takes no arguments")
         return Command("herdr", {"op": "agents"}, raw, index)
-    if op not in {"read", "wait"}:
+    if op not in {"read", "wait", "prompt"}:
         if verb_word[0].isupper():
             return None  # "Herdr is a terminal..." is prose
-        return bad(f"unknown herdr command {op!r}: use agents, read PANE [LINES] or wait PANE [STATE] [SECONDS]")
+        return bad(
+            f"unknown herdr command {op!r}: use agents, read PANE [LINES], wait PANE [STATE] [SECONDS] "
+            'or prompt PANE "text"'
+        )
     if not args or not herdr.PANE_ID.fullmatch(args[0]):
         return bad(f"herdr {op} needs a pane id like w6:pG (herdr agents lists them)")
     pane, args = args[0], args[1:]
+    if op == "prompt":
+        tail = rest.strip()[len(tokens[0]) :].strip()[len(pane) :].strip()
+        if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]) or _unterminated_quote(tail):
+            return bad('herdr prompt needs the text in quotes: herdr prompt w6:pG "run the tests"')
+        text = _unquote(tail)
+        if not text.strip():
+            return bad("herdr prompt needs text")
+        if len(text) > herdr.MAX_PROMPT_CHARS:
+            return bad(f"herdr prompt text longer than {herdr.MAX_PROMPT_CHARS} chars")
+        if "\n" in text or not text.isprintable():
+            return bad("herdr prompt text must be one line of printable text")
+        if text.lstrip().startswith("-"):
+            # herdr's CLI would read it as an option (it has no `--`).
+            return bad("herdr prompt text cannot start with '-'")
+        return Command("herdr", {"op": "prompt", "pane": pane, "text": text}, raw, index)
     if op == "read":
         if len(args) > 1 or (args and not args[0].isdigit()):
             return bad("herdr read takes a pane id and an optional line count: herdr read w6:pG 40")

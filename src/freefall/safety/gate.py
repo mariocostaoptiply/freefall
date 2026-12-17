@@ -71,6 +71,7 @@ from ..commands import (
     element_name,
     element_names,
     quote,
+    sends_to_agent,
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
@@ -596,6 +597,8 @@ CLOSE_COMBOS = [{"cmd", "q"}, {"cmd", "w"}]
 # a tab or document, Ctrl+Q quits (Linux apps, Firefox, Chrome).
 WINDOWS_CLOSE_COMBOS = [{"option", "f4"}, {"control", "f4"}, {"control", "w"}, {"control", "q"}]
 CLOSE_REASON = "quits or closes"
+# `herdr prompt`: the agent that gets it can run commands of its own.
+AGENT_PROMPT_REASON = "sends a prompt to the coding agent in {pane}"
 
 
 # $'...' as bash reads it (ANSI-C quoting). One linear scan per string, no
@@ -1755,6 +1758,15 @@ class SafetyGate:
         return None
 
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
+        if sends_to_agent(cmd):
+            # A prompt to a coding agent: the deny rules read it like typed
+            # text, and anything they let through asks (ordered_verdict keeps
+            # asking with confirmations off).
+            return self.text_rules(cmd.args["text"]) or Verdict(
+                "confirm", AGENT_PROMPT_REASON.format(pane=cmd.args["pane"])
+            )
+        if cmd.verb == "herdr":
+            return None  # the other herdr lines only read panes
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             v = self.text_rules(text)
@@ -2023,6 +2035,9 @@ class SafetyGate:
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.
                 return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
+            if sends_to_agent(cmd):
+                # So does a prompt to a coding agent: it can run anything.
+                return Verdict("confirm", v.reason, v.risk, v.decision_ms, v.backend)
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
 

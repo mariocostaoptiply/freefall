@@ -22,6 +22,7 @@ from ..commands import (
     Command,
     describe_command,
     parse_line,
+    sends_to_agent,
 )
 from ..elements import _clean_text
 from ..platforms import resolve_platform
@@ -506,11 +507,13 @@ class SessionBrain(Brain):
         return el
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
-        if cmd.verb == "point" or cmd.verb in BRAIN_VERBS or self.refuses(cmd):
+        if cmd.verb == "point" or (cmd.verb in BRAIN_VERBS and not sends_to_agent(cmd)) or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
             # Guide mode refuses acting lines before they get a command id.
-            # herdr lines run in the brain itself (Brain._herdr).
+            # herdr reads run in the brain itself (Brain._herdr). A herdr
+            # prompt runs there too, but gets a command id first: the app's
+            # safety events and confirmation pill are keyed by it.
             return await Brain._dispatch(self, cmd, timing, frame, assessment, plan)
         s = self.executor.s
         if (self.interrupted.is_set() or self.killswitch.stopped) and not self._releasing:

@@ -1,16 +1,22 @@
-"""Read-only bridge to herdr, the terminal multiplexer for coding agents.
+"""Bridge to herdr, the terminal multiplexer for coding agents.
 
-With `herdr = true` (or FREEFALL_HERDR=1) the planner gets three lines:
+With `herdr = true` (or FREEFALL_HERDR=1) the planner gets four lines:
 
     herdr agents                         every agent pane and its state
     herdr read PANE [LINES]              the last lines of one pane's terminal
     herdr wait PANE [STATE] [SECONDS]    until the pane is done, idle, blocked...
+    herdr prompt PANE "text"             submit a prompt to that pane's agent
 
-The brain runs them itself; they never reach the client. Each one calls the
-`herdr` CLI with an argument list (no shell), with a timeout, and nothing it
-runs changes a pane: these are reads. What a pane prints is the output of
-other programs, so it goes back to the model in its own block marked as
-untrusted data, with key-like tokens scrubbed and its length capped.
+The brain runs them itself; they never reach the client's mouse or
+keyboard. Each one calls the `herdr` CLI with an argument list (no shell)
+and a timeout. The first three only read. `herdr prompt` sends text to an
+agent that can run commands of its own, so the safety gate always asks the
+user first, even with confirmations off, and its deny rules for dangerous
+shell text apply to the prompt (safety/gate.py); dry-run never sends it.
+
+What a pane prints is the output of other programs, so it goes back to the
+model in its own block marked as untrusted data, with key-like tokens
+scrubbed and its length capped.
 
 Pane ids are herdr's (`w6:pG`); `herdr agents` lists them.
 """
@@ -38,6 +44,7 @@ DEFAULT_WAIT_S = 30
 MAX_WAIT_S = 120
 MAX_AGENTS = 40
 MAX_OUTPUT_CHARS = 6_000
+MAX_PROMPT_CHARS = 2_000
 MAX_TITLE_CHARS = 80
 CALL_TIMEOUT_S = 10.0
 # `herdr agent wait` runs in slices this long, so a stop (Esc twice) ends a
@@ -196,6 +203,19 @@ class HerdrBridge:
         if code != 0:
             raise HerdrError(_error_message(out, err))
         return clean_text(out)
+
+    async def prompt(self, pane: str, text: str) -> None:
+        """Submit `text` to the agent in `pane` (`herdr agent prompt`). herdr
+        refuses an agent that is blocked on a question (agent_blocked)
+        before it sends anything. The caller asks the user first."""
+        check_pane(pane)
+        if not text.strip() or len(text) > MAX_PROMPT_CHARS or "\n" in text or text.lstrip().startswith("-"):
+            raise HerdrError("prompt text must be one line, 1-2000 chars, not starting with '-'")
+        code, out, err = await self._call(["agent", "prompt", pane, text])
+        if code != 0:
+            if _error_code(out) == "agent_blocked":
+                raise HerdrError(f"the agent in {pane} is blocked on a question; it takes no new prompt until answered")
+            raise HerdrError(_error_message(out, err))
 
     async def wait(
         self,

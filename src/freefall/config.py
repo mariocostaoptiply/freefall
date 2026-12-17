@@ -297,8 +297,10 @@ class Config:
     app_notes: bool = True
 
     # herdr (herdr.py): the planner may read the user's herdr agent panes
-    # (`herdr agents`, `herdr read`, `herdr wait`). Pane text then goes to the
-    # model provider like the screen does. Off unless set (FREEFALL_HERDR=1).
+    # (`herdr agents`, `herdr read`, `herdr wait`) and, after the user
+    # confirms each one, prompt their agents (`herdr prompt`). Pane text goes
+    # to the model provider like the screen does. Off unless set
+    # (FREEFALL_HERDR=1).
     herdr: bool = False
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})

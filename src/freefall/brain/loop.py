@@ -40,6 +40,7 @@ from ..commands import (
     element_describe,
     parse_line,
     quote,
+    sends_to_agent,
 )
 from ..decide import base as dq
 from ..decide.base import Decider
@@ -215,8 +216,9 @@ class BrainConfig:
     # the system, reach another app or copy the whole screen. Refused here
     # like Background's, with the rest of that turn.
     private_drive: bool = False
-    # herdr lines (herdr.py): the brain reads the user's herdr agent panes
-    # and shows the planner what they print. Off unless `herdr = true`.
+    # herdr lines (herdr.py): the brain reads the user's herdr agent panes,
+    # shows the planner what they print, and submits prompts the user
+    # confirms. Off unless `herdr = true`.
     herdr: bool = False
 
 
@@ -665,6 +667,8 @@ class Brain:
             return True
         if not self.cfg.guide and not self._releasing and (self._refused_turn or self._type_too_long(cmd)):
             return True  # a type line too long for this backend, and the rest of its turn
+        if self.cfg.guide and sends_to_agent(cmd):
+            return True  # Guide never acts: reading herdr passes, prompting an agent does not
         return self.cfg.guide and cmd.verb not in GUIDE_VERBS
 
     def _lets_go(self, cmd: Command) -> bool:
@@ -1351,8 +1355,11 @@ class Brain:
         if cmd.verb == "inspect":
             self._inspected = True
         if cmd.verb in BRAIN_VERBS:
+            if sends_to_agent(cmd):
+                await self._herdr_prompt(cmd, timing, frame, assessment)
+                return
             if assessment is not None:
-                assessment.cancel()  # runs here, never posted: no gate verdict to wait for
+                assessment.cancel()  # a read, never posted: no gate verdict to wait for
             await self._herdr(cmd, timing)
             return
         cmd = self._snap(cmd)
@@ -1523,6 +1530,61 @@ class Brain:
         # button went down, not where the plan dropped it.
         if self.stops_on_refused_line and (cmd.verb in MUTATING or cmd.verb == "release"):
             self.killswitch.trigger(why)
+
+    async def _herdr_prompt(
+        self, cmd: Command, timing: ActionTiming, frame: Frame, assessment: asyncio.Task | None
+    ) -> None:
+        """`herdr prompt PANE "text"`: through the gate (its deny rules on the
+        text, and a confirmation the user must give, even with
+        confirmations off), then submitted with the herdr CLI. Dry-run never
+        sends it."""
+        a = cmd.args
+        if self.herdr is None:
+            if assessment is not None:
+                assessment.cancel()
+            await self._herdr(cmd, timing)  # says herdr is off
+            return
+        if assessment is None:
+            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context))
+        verdict = await self._finalize(cmd, await assessment)
+        timing.extra["verdict"] = verdict.action
+        timing.dispatched_t = self.clock.now()
+        if verdict.action == "deny":
+            self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
+            self.feedback.append(f"{cmd.as_written} was not sent: {verdict.reason}")
+            self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
+            self._log("herdr", op="prompt", ok=False, verdict="deny")
+            self._finish_timing(timing)
+            if self.stops_on_refused_line:
+                self.killswitch.trigger("herdr prompt denied")
+            return
+        if self._stopping():
+            self._skip_stopped(cmd, timing)
+            return
+        if self.cfg.dry_run or verdict.action != "allow":
+            # Dry-run: the gate does not ask, so the line stays a confirm.
+            self.confirmed.append(f"{cmd.as_written} (not sent: dry-run, would ask user)")
+            self.print(f"  would send to {a['pane']} after asking: {a['text']!r}")
+            self._log("herdr", op="prompt", ok=True, dry_run=True, chars=len(a["text"]))
+            self._finish_timing(timing)
+            return
+        started = time.monotonic()
+        try:
+            await self.herdr.prompt(a["pane"], a["text"])
+        except herdr_mod.HerdrError as exc:
+            # Not an `error`: the run goes on and the model hears why.
+            timing.extra["herdr_error"] = "prompt_failed"
+            self.confirmed.append(f"{cmd.as_written} (not sent: {exc})")
+            self.feedback.append(f"{cmd.as_written} was not sent: {exc}")
+            self.print(f"  herdr prompt failed: {exc}")
+            self._log("herdr", op="prompt", ok=False, ms=round(1000 * (time.monotonic() - started)))
+            self._finish_timing(timing)
+            return
+        self.confirmed.append(f"{cmd.as_written} (sent to {a['pane']}; use herdr wait {a['pane']} to follow it)")
+        self.print(f"  herdr prompt: sent to {a['pane']}")
+        self._log("herdr", op="prompt", ok=True, chars=len(a["text"]), ms=round(1000 * (time.monotonic() - started)))
+        self._finish_timing(timing)
 
     async def _herdr(self, cmd: Command, timing: ActionTiming) -> None:
         """Run one `herdr ...` line here in the brain (herdr.py). It only

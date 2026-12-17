@@ -380,15 +380,24 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 If your coding agents (Claude Code, Codex, ...) run in [herdr](https://herdr.dev) panes, Freefall can read them. Turn it on with `herdr = true` in `~/.freefall/freefall.toml` or `FREEFALL_HERDR=1`; a `freefall.toml` in a cloned repo cannot turn it on.
 
 - **Ask by voice.** "Which agents are blocked?", "agent status" or "what are my agents doing?" reads `herdr agent list` and speaks one line ("herdr: 1 blocked (w6:pG), 2 working, 9 idle."), with no model call.
-- **Ask about one agent.** "What is the api agent stuck on?" goes to the planner, which can write these lines. The brain runs them itself; they never reach the mouse or keyboard:
+- **Ask about one agent.** "What is the api agent stuck on?" goes to the planner, which can write the lines below. The brain runs them itself; they never reach the mouse or keyboard.
+- **Tell an agent something.** "Tell the api agent to run the tests" becomes `herdr prompt w6:pG "run the tests"`, and Freefall asks you before it sends it.
 
 | Line | What it does |
 |---|---|
 | `herdr agents` | Every agent pane: id, agent, state (working, blocked, idle, done), title and folder |
 | `herdr read PANE [LINES]` | The last lines of that pane's terminal (default 40, max 120) |
 | `herdr wait PANE [STATE] [SECONDS]` | Until the pane's agent reaches a state (max 120 s; Esc twice stops it) |
+| `herdr prompt PANE "text"` | Submits one line to that pane's agent, after you confirm it |
 
-These lines only read. Freefall never types into a pane, starts an agent or sends a prompt. Pane text goes to your model provider like the screen does, marked as untrusted data, with escape codes removed, key-like tokens scrubbed and the length capped. Run logs record the lengths and timings of these calls, never the text. Private mode, which shares one app only, turns herdr off.
+The first three only read. A prompt goes to an agent that can run commands of its own, so:
+
+- **Freefall always asks first**, even with confirmations turned off in Settings, and the prompt text goes through the same deny rules as typed text (`sudo rm -rf ~` is refused, not asked).
+- **Dry-run never sends it**, and Guide mode refuses it.
+- **One line, up to 2,000 characters**, not starting with `-` (herdr would read it as an option).
+- **A blocked agent takes no prompt.** herdr refuses it until you answer the agent's question yourself.
+
+Pane text goes to your model provider like the screen does, marked as untrusted data, with escape codes removed, key-like tokens scrubbed and the length capped. Run logs record the lengths and timings of herdr calls, never the pane text. Private mode, which shares one app only, turns herdr off.
 
 ## Use any model
 
