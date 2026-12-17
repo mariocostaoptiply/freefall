@@ -15,7 +15,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import draw, herdr, instant
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -1021,6 +1021,8 @@ class Session:
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,
                 draw_visible="draw.visible" in self.capabilities and not self.local,
+                # Private mode shares one app's windows only: never the terminals.
+                herdr=self.herdr_on,
             ),
         )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
@@ -1112,6 +1114,8 @@ class Session:
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
+            if intent is None and self.herdr_on and instant.match_herdr(text):
+                intent = instant.Intent(kind="herdr_status")
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
         self.require_key(provider or self.cfg.provider)
@@ -1327,6 +1331,19 @@ class Session:
         self.job = asyncio.create_task(self.run_instant(t, intent, decider))
         return self.describe(t)
 
+    @property
+    def herdr_on(self) -> bool:
+        """herdr lines and the agent status command (herdr.py): on in the
+        config, and never in Private mode, which shares one app only."""
+        return bool(getattr(self.cfg, "herdr", False)) and not self.private_capture
+
+    async def herdr_status(self) -> str:
+        """One spoken line about the herdr agents, read without a model."""
+        try:
+            return herdr.status_summary(await herdr.HerdrBridge().agents())
+        except herdr.HerdrError as exc:
+            raise instant.InstantError(f"Could not read herdr: {exc}") from None
+
     def pointer_px(self, frame):
         """The pointer sent with this request (push to talk), in `frame`
         pixels, or None: typed text carries none, so its scrolls land at the
@@ -1349,7 +1366,10 @@ class Session:
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
-                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                if intent.kind == "herdr_status":
+                    lines = [f"say {quote(await self.herdr_status())}"]
+                else:
+                    lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
                 await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]

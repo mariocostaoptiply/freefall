@@ -65,6 +65,7 @@ VERBS = {
     "open",
     "ink",
     "copy",
+    "herdr",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double",
@@ -106,7 +107,10 @@ COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "copy"}
 # Everything Guide mode lets through. Anything else (including `open`) is
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
-GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect"} | SHOW_VERBS
+# herdr lines only read panes (herdr.py), so Guide mode lets them through.
+GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect", "herdr"} | SHOW_VERBS
+# Lines the brain runs itself, never sent to the client: `herdr ...` (herdr.py).
+BRAIN_VERBS = {"herdr"}
 STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
 MAX_WAIT_MS = 10_000
 MIN_COPY_PX = 8  # copy X Y W H: smaller than this is a slip, not a picture
@@ -550,7 +554,52 @@ def parse_line(
             return Command("task", {"op": sub, "id": int(tid)}, raw, index)
         return bad("task needs add|activate|done")
 
+    if verb == "herdr":
+        return _herdr_line(rest, raw, index, verb_word, bad)
+
     return None
+
+
+def _herdr_line(rest: str, raw: str, index: int, verb_word: str, bad) -> Parsed | None:
+    """herdr agents | herdr read PANE [LINES] | herdr wait PANE [STATE] [SECONDS]."""
+    from . import herdr
+
+    tokens = rest.split()
+    if not tokens:
+        return None if verb_word[0].isupper() else bad("herdr needs agents, read PANE or wait PANE")
+    op = tokens[0].lower()
+    args = tokens[1:]
+    if op in {"agents", "list", "status"}:
+        if args:
+            return bad("herdr agents takes no arguments")
+        return Command("herdr", {"op": "agents"}, raw, index)
+    if op not in {"read", "wait"}:
+        if verb_word[0].isupper():
+            return None  # "Herdr is a terminal..." is prose
+        return bad(f"unknown herdr command {op!r}: use agents, read PANE [LINES] or wait PANE [STATE] [SECONDS]")
+    if not args or not herdr.PANE_ID.fullmatch(args[0]):
+        return bad(f"herdr {op} needs a pane id like w6:pG (herdr agents lists them)")
+    pane, args = args[0], args[1:]
+    if op == "read":
+        if len(args) > 1 or (args and not args[0].isdigit()):
+            return bad("herdr read takes a pane id and an optional line count: herdr read w6:pG 40")
+        lines = int(args[0]) if args else herdr.DEFAULT_READ_LINES
+        if not 1 <= lines <= herdr.MAX_READ_LINES:
+            return bad(f"herdr read lines must be 1-{herdr.MAX_READ_LINES}")
+        return Command("herdr", {"op": "read", "pane": pane, "lines": lines}, raw, index)
+    until: str | None = None
+    seconds = herdr.DEFAULT_WAIT_S
+    for tok in args:
+        low = tok.lower()
+        if low in herdr.WAIT_STATES and until is None:
+            until = low
+        elif re.fullmatch(r"\d{1,4}s?", low):
+            seconds = int(low.rstrip("s"))
+        else:
+            return bad(f"herdr wait takes a pane id, an optional state ({'|'.join(herdr.WAIT_STATES)}) and seconds")
+    if not 1 <= seconds <= herdr.MAX_WAIT_S:
+        return bad(f"herdr wait seconds must be 1-{herdr.MAX_WAIT_S}")
+    return Command("herdr", {"op": "wait", "pane": pane, "until": until, "seconds": seconds}, raw, index)
 
 
 # --------------------------------------------------------------- coordinates

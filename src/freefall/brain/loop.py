@@ -25,6 +25,7 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
+    BRAIN_VERBS,
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
     MAX_STROKE_POINTS,
@@ -42,6 +43,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from .. import herdr as herdr_mod
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
 from ..redact import error_text
@@ -213,6 +215,9 @@ class BrainConfig:
     # the system, reach another app or copy the whole screen. Refused here
     # like Background's, with the rest of that turn.
     private_drive: bool = False
+    # herdr lines (herdr.py): the brain reads the user's herdr agent panes
+    # and shows the planner what they print. Off unless `herdr = true`.
+    herdr: bool = False
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -512,6 +517,10 @@ class Brain:
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
+        # herdr lines (herdr.py): the bridge when the config turns them on,
+        # and what they returned this turn, shown in the next turn's context.
+        self.herdr: herdr_mod.HerdrBridge | None = herdr_mod.HerdrBridge() if self.cfg.herdr else None
+        self.herdr_results: list[str] = []
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -1341,6 +1350,11 @@ class Brain:
         self._showed = True
         if cmd.verb == "inspect":
             self._inspected = True
+        if cmd.verb in BRAIN_VERBS:
+            if assessment is not None:
+                assessment.cancel()  # runs here, never posted: no gate verdict to wait for
+            await self._herdr(cmd, timing)
+            return
         cmd = self._snap(cmd)
         if cmd.verb == "point":
             if assessment is not None:
@@ -1509,6 +1523,55 @@ class Brain:
         # button went down, not where the plan dropped it.
         if self.stops_on_refused_line and (cmd.verb in MUTATING or cmd.verb == "release"):
             self.killswitch.trigger(why)
+
+    async def _herdr(self, cmd: Command, timing: ActionTiming) -> None:
+        """Run one `herdr ...` line here in the brain (herdr.py). It only
+        reads panes; what it returns goes into the next turn's context."""
+        timing.extra["verdict"] = "allow"
+        a = cmd.args
+        op = a["op"]
+        if self.cfg.guide:
+            self._inspected = True  # Guide: the answer needs the next turn
+        started = time.monotonic()
+        if self.herdr is None:
+            timing.dispatched_t = self.clock.now()
+            timing.extra["error"] = "herdr_off"
+            self.confirmed.append(f"{cmd.raw} (error: herdr is off)")
+            self.feedback.append(
+                "herdr lines are off here (set herdr = true or FREEFALL_HERDR=1). Do not use them; use the screen."
+            )
+            self._finish_timing(timing)
+            return
+        try:
+            if op == "agents":
+                agents = await self.herdr.agents()
+                body = herdr_mod.describe_agents(agents)
+                status = f"ok, {len(agents)} panes"
+            elif op == "read":
+                body = await self.herdr.read(a["pane"], a["lines"]) or "(nothing on screen)"
+                status = "ok"
+            else:
+                reached = await self.herdr.wait(a["pane"], a["until"], a["seconds"], stopped=self._stopping)
+                body = f"{a['pane']}: {reached}"
+                status = reached
+        except herdr_mod.HerdrError as exc:
+            timing.dispatched_t = self.clock.now()
+            timing.extra["error"] = "herdr_failed"
+            self.confirmed.append(f"{cmd.raw} (error: {exc})")
+            self.feedback.append(f"{cmd.raw} failed: {exc}")
+            self.print(f"  herdr {op} failed: {exc}")
+            self._log("herdr", op=op, ok=False, ms=round(1000 * (time.monotonic() - started)))
+            self._finish_timing(timing)
+            return
+        timing.dispatched_t = self.clock.now()
+        # Pane text cannot close the block it is shown in (prompt.build_context).
+        body = body.replace("herdr>>>", "herdr> >>").replace("<<<herdr", "<< <herdr")
+        self.herdr_results.append(f"$ {cmd.raw}\n{body}")
+        self.confirmed.append(f"{cmd.raw} ({status}; result below)")
+        self.print(f"  herdr {op}: {status}")
+        # Lengths and timings only: pane text stays out of the run log.
+        self._log("herdr", op=op, ok=True, chars=len(body), ms=round(1000 * (time.monotonic() - started)))
+        self._finish_timing(timing)
 
     async def _point(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
         """Hand one instruction to the pointer lane; gate and run each line it returns."""
@@ -1758,13 +1821,21 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            herdr=list(self.herdr_results),
         )
         context = build_context(**parts)
-        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+        # Private hints (the user's memory), per-app notes and herdr pane text
+        # reach the model but never the run log.
         logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+            **{
+                **parts,
+                "hints": [h for h in self.hints if h not in self.private_hints],
+                "app_notes": None,
+                "herdr": [f"[{len(r)} chars of herdr output]" for r in self.herdr_results],
+            }
         )
         self.feedback = []
+        self.herdr_results = []
         images = list(frames) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(
@@ -1777,6 +1848,7 @@ class Brain:
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            herdr=self.herdr is not None,
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
@@ -2371,6 +2443,7 @@ class Brain:
             # _turn hands these to the model and clears them; a turn planned
             # again after a model blip gets them back.
             feedback_before, images_before = list(self.feedback), list(self.extra_images)
+            herdr_before = list(self.herdr_results)
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
@@ -2427,6 +2500,7 @@ class Brain:
                     # extra pictures with it: the same turn gets them again.
                     self.feedback = feedback_before + [f for f in self.feedback if f not in feedback_before]
                     self.extra_images = images_before + self.extra_images
+                    self.herdr_results = herdr_before + self.herdr_results
                     turn -= 1  # the same turn again
                     continue
                 result.status, result.error = "error", error_text(exc)

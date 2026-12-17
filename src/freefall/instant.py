@@ -165,6 +165,28 @@ class InstantError(ValueError):
     """A matched command that cannot run here; the message is for the user."""
 
 
+# With herdr on (herdr.py): "which agents are blocked?", "agent status",
+# "what are my agents doing?" -> a spoken one-line summary of the herdr
+# panes, read with no model call. Anything longer ("what is the api agent
+# stuck on?") goes to the model, which can `herdr read` the pane.
+_HERDR_STATUS = re.compile(
+    r"^(?:(?:which|what|any)\s+(?:of\s+my\s+)?agents?\s+(?:are|is)\s+(?:blocked|stuck|waiting|done|working|idle)"
+    r"|are\s+any\s+(?:of\s+my\s+)?agents?\s+(?:blocked|stuck|waiting|done)"
+    r"|(?:herdr|agents?)\s+status"
+    r"|status\s+of\s+(?:my\s+|the\s+)?agents"
+    r"|what\s+are\s+(?:my|the)\s+agents\s+doing"
+    r"|how\s+are\s+(?:my|the)\s+agents(?:\s+doing)?)$",
+    re.I,
+)
+
+
+def match_herdr(text: str) -> bool:
+    """True for a request for the herdr agents' status (see _HERDR_STATUS)."""
+    s = _POLITE.sub("", text.strip())
+    s = _PLEASE_SUFFIX.sub("", s).strip().rstrip("?.!").strip()
+    return bool(_HERDR_STATUS.match(s))
+
+
 @dataclass(frozen=True)
 class Intent:
     kind: str  # open | scroll | press | click | type | repeat

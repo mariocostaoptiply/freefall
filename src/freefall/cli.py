@@ -1013,6 +1013,7 @@ async def _run_async(args, cfg: Config) -> int:
             language=cfg.stt_language,
             dry_run=not live,
             show_events=not args.quiet,
+            herdr=bool(getattr(cfg, "herdr", False)),
         ),
     )
 
