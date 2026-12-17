@@ -21,7 +21,7 @@ from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
-from ..audio.utterance import clean_transcript, heard_speech, is_stop, peak_dbfs
+from ..audio.utterance import clean_transcript, heard_speech, is_stop, is_yes, peak_dbfs
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
@@ -271,6 +271,7 @@ class Session:
         self.serial = 0
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
+        self.confirm_key = None  # the confirmation the pill shows now, if any
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
@@ -422,6 +423,13 @@ class Session:
             return None
         finally:
             self.pending.pop(key, None)
+
+    async def answer_confirm_by_voice(self, key, approved):
+        """A push-to-talk recording answered the pill: resolve the waiting
+        confirmation and tell the app to close it (it sends no reply)."""
+        log(f"push to talk: answered the confirmation by voice: {'yes' if approved else 'no'}")
+        self.resolve(key, approved)
+        await self.emit("confirm.closed", confirm_id=key, approved=approved)
 
     def resolve(self, key, value):
         future = self.pending.get(key)
@@ -670,8 +678,18 @@ class Session:
                 )
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
+                if self.confirm_key is not None and self.confirm_key in self.pending:
+                    await self.answer_confirm_by_voice(self.confirm_key, False)  # the pill waited for it
                 return
             failure = "Speech recognized. Task did not start."
+            key = self.confirm_key
+            if key is not None and key in self.pending:
+                # The pill is up: this recording answers it. Only a plain yes
+                # ("sim", "yes", "envia") approves; anything else declines.
+                await self.answer_confirm_by_voice(key, is_yes(text))
+                if is_stop(text):
+                    await self.stop()
+                return
             if is_stop(text):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).

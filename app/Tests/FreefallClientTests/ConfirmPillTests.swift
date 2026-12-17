@@ -29,6 +29,25 @@ import FreefallCore
         return (m, b)
     }
 
+    @Test func pushToTalkHoldsTheCountdownForASpokenAnswer() {
+        let (m, b) = model()
+        b.t = 103
+        m.holdConfirmForVoice()
+        b.t = 160  // long past the 10 s countdown
+        #expect(m.confirm!.remaining(at: b.t) == 7, "the countdown stopped when the user began to talk")
+        #expect(b.log.contains("confirmation c1: waiting for a spoken answer"))
+    }
+
+    @Test func theBrainClosesThePillItAnsweredByVoice() {
+        let (m, b) = model()
+        m.closeConfirm(id: "other", approved: true)
+        #expect(m.confirm != nil, "only its own pill")
+        m.closeConfirm(id: "c1", approved: true)
+        #expect(m.confirm == nil)
+        #expect(b.answers.isEmpty, "no reply of our own: the brain already has the answer")
+        #expect(b.log.contains("confirmation c1 approved by voice"))
+    }
+
     @Test func nowIgnoresTheFirstHalfSecond() {
         let (m, b) = model()
         b.t = 100.4

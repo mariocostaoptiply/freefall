@@ -58,8 +58,12 @@ public final class BuddyModel: ObservableObject {
         public var start: Double
         public var pausedFor: Double = 0
         public var hoverStart: Double?
+        /// Push to talk began while the pill was up: the countdown waits for
+        /// the spoken answer (the brain closes the pill with it).
+        public var voiceStart: Double?
         public func remaining(at time: Double) -> Double {
-            let paused = pausedFor + (hoverStart.map { time - $0 } ?? 0)
+            let hold = [hoverStart, voiceStart].compactMap { $0 }.min()
+            let paused = pausedFor + (hold.map { time - $0 } ?? 0)
             return max(0, total - (time - start - paused))
         }
     }
@@ -209,6 +213,25 @@ public final class BuddyModel: ObservableObject {
         confirm = nil
         if !approved { cancelPreview() }  // declined or timed out: the previewed line will not run
         onConfirm?(c.id, approved)
+        set(state: approved ? .working : .idle)
+    }
+
+    /// Push to talk while the pill is up: hold the countdown until the brain
+    /// answers with the spoken yes or no (`closeConfirm`).
+    public func holdConfirmForVoice() {
+        guard var c = confirm, c.voiceStart == nil else { return }
+        c.voiceStart = clock()
+        confirm = c
+        onLog?("confirmation \(c.id): waiting for a spoken answer")
+    }
+
+    /// The brain answered the pill itself (a spoken yes or no): close it
+    /// without sending a reply of our own.
+    public func closeConfirm(id: String, approved: Bool) {
+        guard let c = confirm, c.id == id else { return }
+        onLog?("confirmation \(c.id) \(approved ? "approved" : "declined") by voice")
+        confirm = nil
+        if !approved { cancelPreview() }
         set(state: approved ? .working : .idle)
     }
 

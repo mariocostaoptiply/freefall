@@ -938,6 +938,8 @@ public final class ClientSession {
         case EventType.confirmRequest:
             guard !takeoverPending else { return }
             if let r = try? env.payload(ConfirmRequest.self) { confirm(r) }
+        case EventType.confirmClosed:
+            if let r = try? env.payload(ConfirmClosed.self) { overlay?.model.closeConfirm(id: r.confirm_id, approved: r.approved) }
         case EventType.inkDraw:
             if let i = try? env.payload(InkDraw.self) { ink(i) }
         case EventType.say:

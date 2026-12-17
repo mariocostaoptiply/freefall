@@ -1391,6 +1391,7 @@ final class AppState: ObservableObject {
         session?.resumeInput()
         mic.deviceID = chosenMicrophone
         session?.beginTalk()
+        if overlay.model.confirm != nil { overlay.model.holdConfirmForVoice() }  // "sim" / "yes" answers the pill
         beginAudioCapture(requiresLive: false)
         do {
             try mic.start()

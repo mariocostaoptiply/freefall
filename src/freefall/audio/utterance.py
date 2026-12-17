@@ -148,3 +148,30 @@ def is_stop(text: str) -> bool:
     # "stop, stop" / "arrête arrête"
     parts = s.split()
     return len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _STOP_WORDS
+
+
+# Spoken answers to a confirmation pill (push to talk while it is shown).
+# Only a short, plain yes counts as yes; anything else is a no.
+_YES_WORDS = {
+    # English
+    "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go", "go ahead", "send", "send it", "do it",
+    "confirm", "approve", "approved", "yes please", "yes send it", "yes do it",
+    # Portuguese
+    "sim", "pode", "podes", "pode ser", "envia", "envie", "manda", "manda ai", "confirma", "confirmo",
+    "vai", "claro", "sim envia", "sim manda", "sim pode", "pode enviar", "pode mandar",
+    # Spanish, French, German, Dutch, Italian
+    "si", "dale", "adelante", "envialo", "oui", "vas-y", "envoie", "ja", "doe maar", "verstuur", "invia",
+}
+_YES_WORDS = {_norm(w) for w in _YES_WORDS}
+
+
+def is_yes(text: str) -> bool:
+    """A spoken approval: "sim", "yes", "envia", "ok, send it" (a polite word
+    or "freefall" around it is fine). Anything longer or different is not."""
+    s = _norm(clean_transcript(text))
+    s = _TRAIL.sub("", _LEAD.sub("", s)).strip()
+    if s in _YES_WORDS:
+        return True
+    parts = s.split()
+    # "sim sim" / "yes yes", "ok envia"
+    return 1 < len(parts) <= 3 and all(p in _YES_WORDS for p in parts)

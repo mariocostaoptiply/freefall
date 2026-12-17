@@ -36,6 +36,8 @@ public enum EventType {
     public static let safetyStarted = "computer.safety.started"
     public static let safetyFinished = "computer.safety.finished"
     public static let confirmRequest = "confirm.request"
+    /// The brain answered a confirmation itself (spoken yes or no): close the pill.
+    public static let confirmClosed = "confirm.closed"
     public static let inkDraw = "ink.draw"
     public static let say = "say"
     public static let taskUpdated = "task.updated"
@@ -712,4 +714,15 @@ public enum Freefall {
     public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out"]
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
+}
+
+/// `confirm.closed`: the brain answered confirmation `confirm_id` from a
+/// spoken yes or no; the app closes its pill and sends no reply.
+public struct ConfirmClosed: Codable, Equatable, Sendable {
+    public var confirm_id: String
+    public var approved: Bool
+    public init(confirm_id: String, approved: Bool) {
+        self.confirm_id = confirm_id
+        self.approved = approved
+    }
 }
