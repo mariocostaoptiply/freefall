@@ -878,6 +878,7 @@ final class AppState: ObservableObject {
 
     func failPending(_ why: String) {
         pendingText.removeAll()
+        endThinkingWithoutSession(why)
         if firstLook {
             firstLookState = .failed(why)
             endFirstLook()
@@ -965,6 +966,7 @@ final class AppState: ObservableObject {
                 self.session = nil
                 self.status = .off
                 if self.live { self.endLive(notify: false) }
+                self.endThinkingWithoutSession("Accept what Freefall sends first")
                 self.needsDisclosure = true
                 self.showDisclosure()
                 return
@@ -1371,8 +1373,23 @@ final class AppState: ObservableObject {
         mic.stop()
         endAudioCapture()
         listening = false
-        session?.endAudio()
+        guard let session else {
+            // No brain took the audio (it refused this brain, or the consent
+            // closed the session): nothing will answer, so never show Thinking.
+            overlay.model.showError(status == .connecting
+                ? "Still connecting to the brain: hold the key again"
+                : brainNote ?? "No brain to talk to")
+            return
+        }
+        session.endAudio()
         overlay.model.set(state: .thinking)
+    }
+
+    /// The session ended before the brain answered (refused, consent needed):
+    /// a Thinking or Listening overlay would wait forever, so it shows why.
+    func endThinkingWithoutSession(_ why: String) {
+        guard overlay.model.state == .thinking || listening else { return }
+        overlay.model.showError(why)
     }
 
     // MARK: - Companion: microphone, answer, memory

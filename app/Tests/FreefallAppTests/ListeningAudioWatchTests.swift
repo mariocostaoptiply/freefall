@@ -347,3 +347,48 @@ private func runOverlayErrorReset(_ state: AppState) {
     #expect(state.overlay.model.state == .waiting && state.overlay.model.confirm != nil)
     state.endLive(notify: false)
 }
+
+// MARK: - No session: never a Thinking that waits forever
+
+@MainActor @Test func releasingWithNoSessionShowsWhyInsteadOfThinking() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.startListening()
+    // The brain was refused while the key was held (a brain this app did not start).
+    let why = "Another program runs the brain"
+    state.session = nil
+    state.status = .unreachable(why)
+    state.brainNote = why
+    state.stopListening()
+    #expect(!state.listening && mic.stops == 1)
+    #expect(state.overlay.model.state == .error)
+    #expect(state.overlay.model.labelText.contains("Another program"))
+}
+
+@MainActor @Test func releasingWhileStillConnectingSaysSo() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.startListening()
+    state.session = nil
+    state.status = .connecting
+    state.stopListening()
+    #expect(state.overlay.model.state == .error)
+    #expect(state.overlay.model.labelText.contains("Still connecting"))
+}
+
+@MainActor @Test func aFailedConnectEndsThinking() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.startListening()
+    state.stopListening()
+    #expect(state.overlay.model.state == .thinking)
+    state.failPending("No brain answered")
+    #expect(state.overlay.model.state == .error)
+    #expect(state.overlay.model.labelText.contains("No brain answered"))
+}
+
+@MainActor @Test func aFailedConnectLeavesAnIdleOverlayAlone() {
+    let state = watchState(FakeMic())
+    state.failPending("No brain answered")
+    #expect(state.overlay.model.state == .idle)
+}
