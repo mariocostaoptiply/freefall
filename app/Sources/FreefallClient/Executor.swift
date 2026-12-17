@@ -424,9 +424,10 @@ public final class Executor {
             return fail("target_changed")
         }
         if Self.dropsBackgroundMouse(cmd, bundleID: bundleIDOf(pid)) {
-            // Nothing is posted: the click would be reported as done and
-            // never reach the program running in the terminal.
-            return fail("terminal_mouse")
+            // Events posted to Ghostty's process never reach the program in
+            // the terminal: send the click through Ghostty's own scripting.
+            lastPID = pid
+            return ghosttyMouse(pid: pid, planned: planned, cursor: cursor)
         }
         lastPID = pid
         if let selection, case .type(let text) = cmd {
@@ -476,11 +477,37 @@ public final class Executor {
     /// process: the program inside (a TUI such as herdr) never sees a
     /// Background-mode click, which Accessibility can only turn into a focus.
     /// Measured: a real click reaches the program, a process-posted one does
-    /// not, whether the app is in front or not. Add others once measured.
+    /// not, whether the app is in front or not. Ghostty's clicks go through
+    /// its AppleScript instead (GhosttyMouse).
     static let backgroundMouseDroppers: Set<String> = ["com.mitchellh.ghostty"]
 
     /// Bundle id of a process; replaced in tests.
     public var bundleIDOf: (pid_t) -> String? = { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+
+    /// Finds the Ghostty terminal under a point; replaced in tests.
+    public var locateGhostty: (pid_t, CGPoint) -> Result<GhosttyMouse.Target, GhosttyMouse.Failure> = GhosttyMouse.locate
+    /// Runs an AppleScript: (exit status, stderr); replaced in tests.
+    public var runAppleScript: (String) -> (Int32, String) = GhosttyMouse.osascript
+
+    /// A Background click or drag in Ghostty, sent with its AppleScript
+    /// `send mouse` commands at the terminal's own coordinates. Nothing is
+    /// posted when the terminal cannot be pinned down (a split, two windows
+    /// with one title): the brain is told, as before, with terminal_mouse.
+    func ghosttyMouse(pid: pid_t, planned: [OSEvent], cursor: CGPoint?) -> ExecOutcome {
+        func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor) }
+        let first = planned.first { $0.x != nil && $0.y != nil }.map { CGPoint(x: $0.x!, y: $0.y!) }
+        guard let point = first ?? cursor else { return fail("terminal_mouse") }
+        let target: GhosttyMouse.Target
+        switch locateGhostty(pid, point) {
+        case .success(let t): target = t
+        case .failure(let f): return fail(f.code)
+        }
+        guard let source = GhosttyMouse.script(for: planned, on: target) else { return fail("terminal_mouse") }
+        let t = clock.now()
+        let (status, stderr) = runAppleScript(source)
+        guard status == 0 else { return fail(GhosttyMouse.failureCode(stderr: stderr)) }
+        return ExecOutcome(ok: true, via: "ghostty-script", postedAt: t, observed: ["pid": String(pid)], planned: planned, cursor: cursor)
+    }
 
     /// A Background-mode click or drag in a terminal that drops it.
     static func dropsBackgroundMouse(_ cmd: Command, bundleID: String?) -> Bool {

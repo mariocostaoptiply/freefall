@@ -854,3 +854,10 @@ def test_a_refused_terminal_click_points_the_planner_to_herdr_show():
 
     hint = RECOVERY_HINTS["terminal_mouse"]
     assert "herdr show PANE" in hint and "Drive mode" in hint
+
+
+def test_a_terminal_without_automation_permission_tells_the_user_what_to_allow():
+    from freefall.server.dispatch import RECOVERY_HINTS
+
+    hint = RECOVERY_HINTS["terminal_automation"]
+    assert "Privacy & Security > Automation" in hint and "say" in hint

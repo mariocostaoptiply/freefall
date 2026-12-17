@@ -384,9 +384,13 @@ RECOVERY_HINTS = {
     "task inside the shared app, or tell the user with say what you need them to share.",
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",
     "off_target_element": "that element is not in the app you are working in. Use the elements listed this turn.",
-    "terminal_mouse": "clicks and drags never reach a program running in this terminal in Background mode. "
-    "Use keys (press, type) in it, or for herdr panes use herdr lines (herdr show PANE to switch panes); if "
-    "it really needs the mouse, say so with say and ask the user to switch to Drive mode.",
+    "terminal_mouse": "that click could not be sent to the terminal in Background mode (its window is split, "
+    "or two terminal windows share its title). Use keys (press, type) in it, or for herdr panes use herdr lines "
+    "(herdr show PANE to switch panes); if it really needs the mouse, say so with say and ask the user to switch "
+    "to Drive mode.",
+    "terminal_automation": "Freefall may not control the terminal app yet, so the click was not sent. Tell the "
+    "user with say to allow Freefall in System Settings > Privacy & Security > Automation, then try again; "
+    "meanwhile use keys (press, type) or herdr lines.",
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
