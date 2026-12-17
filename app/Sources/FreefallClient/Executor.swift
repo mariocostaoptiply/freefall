@@ -423,6 +423,11 @@ public final class Executor {
             releaseAll()
             return fail("target_changed")
         }
+        if Self.dropsBackgroundMouse(cmd, bundleID: bundleIDOf(pid)) {
+            // Nothing is posted: the click would be reported as done and
+            // never reach the program running in the terminal.
+            return fail("terminal_mouse")
+        }
         lastPID = pid
         if let selection, case .type(let text) = cmd {
             return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned)
@@ -465,6 +470,25 @@ public final class Executor {
         var observed: [String: String] = ["pid": String(pid)]
         if let f = app.focused { observed.merge(f.summary.mapValues { $0 }, uniquingKeysWith: { a, _ in a }) }
         return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
+    }
+
+    /// Terminal apps whose window ignores mouse events posted to their
+    /// process: the program inside (a TUI such as herdr) never sees a
+    /// Background-mode click, which Accessibility can only turn into a focus.
+    /// Measured: a real click reaches the program, a process-posted one does
+    /// not, whether the app is in front or not. Add others once measured.
+    static let backgroundMouseDroppers: Set<String> = ["com.mitchellh.ghostty"]
+
+    /// Bundle id of a process; replaced in tests.
+    public var bundleIDOf: (pid_t) -> String? = { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+
+    /// A Background-mode click or drag in a terminal that drops it.
+    static func dropsBackgroundMouse(_ cmd: Command, bundleID: String?) -> Bool {
+        guard let id = bundleID?.lowercased(), backgroundMouseDroppers.contains(id) else { return false }
+        switch cmd {
+        case .click, .drag: return true
+        default: return false
+        }
     }
 
     /// Press a button-like element, or focus a text element.

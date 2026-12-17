@@ -795,3 +795,10 @@ def test_guide_mode_never_switches_herdr():
 def test_the_planner_is_told_to_use_show_not_clicks():
     text = system_prompt(herdr=True)
     assert "herdr show PANE" in text and "Never click or press keys in herdr's window" in text
+
+
+def test_a_refused_terminal_click_points_the_planner_to_herdr_show():
+    from freefall.server.dispatch import RECOVERY_HINTS
+
+    hint = RECOVERY_HINTS["terminal_mouse"]
+    assert "herdr show PANE" in hint and "Drive mode" in hint
